@@ -32,8 +32,8 @@ test("Recce and Kit Swap are Information sub-pages rather than primary links", (
     assert.ok(html.includes('href="info.html#kit"'));
     assert.ok(html.includes('href="recce.html"'));
     assert.ok(html.includes('href="kit-swap.html"'));
-    assert.ok(html.includes('href="info.html#race-report"'));
-    assert.ok(html.includes('href="info.html#stats"'));
+    assert.ok(!html.includes('href="info.html#race-report"'));
+    assert.ok(!html.includes('href="info.html#stats"'));
   }
 });
 
@@ -57,12 +57,4 @@ test("Recce and Kit Swap use the restrained responsive content-image layout", ()
     assert.doesNotMatch(html, /class="managed-image managed-image--hero"/, file);
     assert.ok(html.indexOf('class="managed-image managed-image--content"') > html.indexOf('class="reading-width"'), `${file} image should follow its text`);
   }
-});
-
-test("the 2025 report pairs the women’s and men’s winners", () => {
-  const html = fs.readFileSync("info.html", "utf8");
-  assert.ok(html.includes('data-photo-region="race-report-gallery"'));
-  assert.ok(html.includes('images/generated/photos/info-winner-tom.jpg'));
-  assert.ok(html.includes('Tom Spearman, men’s winner'));
-  assert.equal(html.includes('images/generated/photos/info-third-jonathan.jpg'), false);
 });
