@@ -94,3 +94,90 @@ tbody tr:hover { background: rgba(111,128,92,.16); }
   outline: .2rem solid var(--colour-focus);
   outline-offset: .1rem;
 }
+
+.result-record {
+  margin: var(--space-6) 0;
+  padding: 1rem 1.25rem;
+  border-inline-start: .3rem solid var(--colour-forest);
+  background: var(--colour-paper-light);
+}
+
+.result-record p {
+  margin: .35rem 0 0;
+}
+
+.results-awards {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 17rem), 1fr));
+  gap: var(--space-4);
+  margin: var(--space-4) 0;
+}
+
+.results-card {
+  padding: 1rem 1.25rem;
+  border: var(--border);
+  background: var(--colour-paper-light);
+}
+
+.results-card h4 {
+  margin: 0 0 .75rem;
+}
+
+.results-card ol,
+.results-category-awards {
+  margin: 0;
+}
+
+.results-card ol {
+  padding-inline-start: 1.35rem;
+}
+
+.results-card li + li,
+.results-category-awards div + div {
+  margin-top: .35rem;
+}
+
+.results-card span {
+  white-space: nowrap;
+  color: var(--colour-ink-soft);
+}
+
+.results-category-awards div {
+  display: grid;
+  grid-template-columns: 3.25rem 1fr;
+  gap: .35rem;
+}
+
+.results-category-awards dt {
+  font-weight: 750;
+}
+
+.results-category-awards dd {
+  margin: 0;
+}
+
+.result-badge {
+  display: inline-block;
+  margin: 0 .3rem .2rem 0;
+  padding: .15rem .45rem;
+  border-radius: .25rem;
+  background: #e7ede0;
+  color: #283c25;
+  font-size: .8rem;
+  font-weight: 750;
+}
+
+.result-badge--record {
+  background: var(--colour-forest-dark);
+  color: var(--colour-paper-light);
+}
+
+#results-2026 table {
+  display: table;
+  min-width: 58rem;
+}
+
+#results-2026 td:nth-child(7) {
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
