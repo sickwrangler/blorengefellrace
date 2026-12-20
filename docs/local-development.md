@@ -133,3 +133,36 @@ node --test tests/*.test.mjs
 The preparation step creates ignored copies of the validated server modules inside the deployable API package. Never add `api/src/shared/` or `api/node_modules/` to Git.
 
 The development workflow separately applies `scripts/prepare-registration-development-routes.mjs` in GitHub Actions. Do not run that script for ordinary local or PR-preview testing; it adds the stable environment's Entra route rules to the deployment workspace.
+
+## Windows setup
+
+See [Windows development](windows-development.md) for an isolated Node 22 session, Python and Patch requirements, locked installs and verification.
+
+## macOS and cross-platform checks
+
+Use a clean clone. Install Git, Node 22 with npm 10, Python 3 and GNU Patch. With Homebrew already installed, use the following commands. Other version managers work if the checks show equivalent versions.
+
+```sh
+brew install node@22 python gpatch
+export PATH="$(brew --prefix node@22)/bin:$(brew --prefix gpatch)/libexec/gnubin:$PATH"
+node -v
+npm -v
+python3 --version
+patch --version
+git status --short --branch
+npm ci --prefix api --ignore-scripts
+npm ci --prefix scheduler --ignore-scripts
+node scripts/prepare-registration-api.mjs
+node scripts/validate-site.mjs
+node scripts/validate-registration.mjs
+node scripts/validate-route.mjs
+node scripts/validate-photos.mjs
+node scripts/validate-public-results.mjs
+node --test tests/*.test.mjs
+node scripts/simulate-registration-production.mjs
+node scripts/stage-deployment-artifacts.mjs production-registration
+node scripts/stage-registration-production-scheduler.mjs
+node scripts/start-registration-phase2.mjs
+```
+
+Use the same PATH in each terminal. Confirm patch reports GNU Patch. In a second terminal run `node scripts/smoke-site.mjs` against the local source server on port 4173, then stop the first with Ctrl+C. Verify Git status. The staging commands only generate ignored local files. No cloud sign-in is needed. Use macOS sips for photo regeneration. Run the catalogue generator only when intentionally updating the tracked catalogue.
