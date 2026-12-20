@@ -1,7 +1,7 @@
 import { findPaymentForStripeEvent } from "./phase3-integrations.mjs";
 import crypto from "node:crypto";
 import { authorize } from "./auth.mjs";
-import { ageOnRaceDate, authorizePrivateInvitation, calculateEntryPrice, capacitySummary, hasWaivedEntryFee, issueManagementToken, managementTokenExpiry, managementTokenIsExpired, validateProductionRunner, waitingListPriorityActive } from "./phase3-domain.mjs";
+import { ageOnRaceDate, authorizePrivateInvitation, calculateEntryPrice, beforeRace, capacitySummary, hasWaivedEntryFee, issueManagementToken, managementTokenExpiry, managementTokenIsExpired, validateProductionRunner, waitingListPriorityActive } from "./phase3-domain.mjs";
 import { deliverRegistrationCommunication, recordRegistrationCommunication } from "./communications.mjs";
 import { confirmationRecoveryPlan, reconcileEmailHealth, recoveryFingerprint } from "./email-health.mjs";
 
@@ -499,6 +499,9 @@ export class OrderRegistrationService {
       const reject = (result) => recognisedExpiredCheckout ? { ok: true, committedError: result } : result;
       ensureCollections(state); const order = orderForToken(state, token);
       if (!order) return { ok: false, code: "ORDER_NOT_EDITABLE" };
+      const accepting = ["OPEN", "PRIVATE_LIVE"].includes(state.registrationState)
+        || (["development", "local"].includes(state.environment) && state.registrationState === "test");
+      if (!order.providerProof && !accepting) return { ok: false, code: "REGISTRATION_NOT_ACCEPTING" };
       if (order.providerProof && !closedProviderProofAvailable(state, this.stripeGateway, this.emailAdapter)) return { ok: false, code: "PROVIDER_PROOF_UNAVAILABLE" };
       let payment = orderPayment(state, order);
       if (order.status === "checkout_pending" && payment?.status === "checkout_pending" && new Date(payment.checkoutExpiresAt) > new Date(at)) {
@@ -688,6 +691,7 @@ export class OrderRegistrationService {
     return this.repository.transaction(async (state) => {
       ensureCollections(state); let declarationReminders = 0; let abandonedOrders = 0;
       for (const registration of state.registrations.filter((item) => active(item) && item.placeStatus === "confirmed" && declarationView(state, item).status === "pending")) {
+        if (!beforeRace(state, at)) break;
         const firstDue = registration.declarationInitialSentAt && new Date(at) >= new Date(new Date(registration.declarationInitialSentAt).getTime() + this.reminderPolicy.afterPaymentDays * 86_400_000);
         if (!firstDue || registration.declarationReminderSentAt) continue;
         const runner = runnerFor(state, registration); const token = issueDeclarationToken(state, registration.id, at);

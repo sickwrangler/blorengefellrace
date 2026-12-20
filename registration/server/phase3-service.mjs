@@ -1,6 +1,6 @@
 import crypto from "node:crypto";
 import { authorize } from "./auth.mjs";
-import { acceptedWaitingListRegistration, acceptWaitingListOffer, authorizePrivateInvitation, cancelWaitingListOffer, capacitySummary, createNextWaitingListOffer, createWaitingListOffer, decideRefund, declineWaitingListOffer, hasWaivedEntryFee, inspectPrivateInvitation, issueManagementToken, managementTokenIsExpired, PHASE3_EVENT, publicWaitingListAvailable, registrationEmergencyContact, registrationReference, requestRefund, validateProductionRunner, withdrawRegistration, withdrawWaitingListEntry } from "./phase3-domain.mjs";
+import { acceptedWaitingListRegistration, acceptWaitingListOffer, authorizePrivateInvitation, cancelWaitingListOffer, beforeRace, capacitySummary, createNextWaitingListOffer, createWaitingListOffer, decideRefund, declineWaitingListOffer, hasWaivedEntryFee, inspectPrivateInvitation, issueManagementToken, managementTokenIsExpired, PHASE3_EVENT, publicWaitingListAvailable, registrationEmergencyContact, registrationReference, requestRefund, validateProductionRunner, withdrawRegistration, withdrawWaitingListEntry } from "./phase3-domain.mjs";
 import { findPaymentForStripeEvent, beginStripeCheckout, completeApprovedStripeRefund, failApprovedStripeRefund, prepareApprovedStripeRefund, processScheduledRegistrationWork, reconcileStripeEvent, runnerPaymentState } from "./phase3-integrations.mjs";
 import { deliverRegistrationCommunication } from "./communications.mjs";
 import { OrderRegistrationService, issueDeclarationToken, prepareRegistrationEmailOutboxAttempt } from "./order-service.mjs";
@@ -825,13 +825,16 @@ export class Phase3IntegrationService {
           availablePlaceReleased: result.availablePlaceReleased
         }
       };
-      return result;
+      return { ...result, allowEntryMail: beforeRace(state, at) };
     }).then(async (result) => {
       if (!result.ok) return result;
       const orderResult = await this.orders.runScheduledWork(at);
-      const withdrawalNotificationRetries = await this.retryDueWithdrawalNotifications(actor, { maxMessages: 4, includeTransfers: true }, at);
+      const { allowEntryMail, ...summary } = result;
+      const withdrawalNotificationRetries = allowEntryMail
+        ? await this.retryDueWithdrawalNotifications(actor, { maxMessages: 4, includeTransfers: true }, at)
+        : { ok: true, sent: 0, status: "after_race" };
       const emailHealth = reconcileEmailHealth(await this.repository.read(), at);
-      return { ...result, declarationReminders: orderResult.declarationReminders, abandonedOrders: orderResult.abandonedOrders, withdrawalNotificationRetries, emailHealth: { failed: emailHealth.initialConfirmations.failed, missing: emailHealth.initialConfirmations.missing, backlog: emailHealth.failedCommunicationBacklog, oldestFailedAgeMinutes: emailHealth.oldestFailedCommunicationAgeMinutes } };
+      return { ...summary, declarationReminders: orderResult.declarationReminders, abandonedOrders: orderResult.abandonedOrders, withdrawalNotificationRetries, emailHealth: { failed: emailHealth.initialConfirmations.failed, missing: emailHealth.initialConfirmations.missing, backlog: emailHealth.failedCommunicationBacklog, oldestFailedAgeMinutes: emailHealth.oldestFailedCommunicationAgeMinutes } };
     });
   }
 
@@ -840,6 +843,7 @@ export class Phase3IntegrationService {
     if (!Number.isInteger(maxMessages) || maxMessages < 1 || maxMessages > 4) return { ok: false, code: "INVALID_RECOVERY_BATCH_SIZE" };
     const hour = iso(at).slice(0, 13);
     const claimed = await this.repository.transaction((state) => {
+      if (!beforeRace(state, at)) return { ok: true, run: false, status: "after_race", sent: 0 };
       state.scheduledWork ??= [];
       let campaign = state.scheduledWork.find((item) => item.type === "confirmation_email_recovery_campaign");
       if (!campaign) {

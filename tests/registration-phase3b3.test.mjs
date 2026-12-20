@@ -494,3 +494,52 @@ test("organiser transfer after cutoff requires an explicit audited override", as
   assert.equal((await phase3.organiserTransfer(admin, target.id, { runner: runner(4), overrideCutoff: true }, afterCutoff)).ok, true);
   const final = await paid.repository.read(); assert.ok(final.auditEvents.find((item) => item.action === "organiser_entry_transferred" && item.after.cutoffOverride === true));
 });
+
+test("inactive states block ordinary Checkout before issuing or returning a session", async () => {
+  for (const mode of ["PAUSED", "CLOSED", "CLOSED_FINAL"]) {
+    for (const status of ["draft", "checkout_expired", "checkout_pending"]) {
+      const { repository, orders, stripeCalls } = setup();
+      const { orderToken } = await createOrder(orders);
+      await add(orders, orderToken, 1, "now");
+      if (status === "checkout_pending") assert.ok((await orders.checkout(orderToken, start)).ok);
+      await repository.transaction(state => {
+        state.registrationState = mode;
+        state.orders[0].status = status;
+        return { ok: true };
+      });
+      const prior = await repository.read();
+      const calls = stripeCalls.checkout.length;
+      assert.equal((await orders.checkout(orderToken, start)).code, "REGISTRATION_NOT_ACCEPTING");
+      assert.equal(stripeCalls.checkout.length, calls);
+      assert.deepEqual(await repository.read(), prior);
+    }
+  }
+});
+
+test("paused orders still reconcile a late payment and approved refund", async () => {
+  const { orders, repository, stripeGateway } = setup();
+  const created = await createOrder(orders);
+  await add(orders, created.orderToken, 1, "now");
+  await orders.checkout(created.orderToken, start);
+  await repository.transaction(state => { state.registrationState = "PAUSED"; return { ok: true }; });
+  const event = { id: "evt_late", type: "checkout.session.completed", data: { object: {
+    id: "cs_test_order_1", amount_total: 600, currency: "gbp", payment_status: "paid",
+    payment_intent: "pi_test_late", metadata: { orderId: created.order.id }
+  } } };
+  assert.ok((await orders.webhook(event, start)).ok);
+  const state = await repository.read();
+  assert.equal(state.payments[0].status, "paid");
+  const { request } = requestRefund(state, state.registrations[0].id, { actorType: "runner" }, start);
+  decideRefund(state, request.id, "approved", admin, start);
+  assert.ok((await executeApprovedStripeRefund(state, request.id, stripeGateway, admin, start)).ok);
+});
+
+test("scheduled declarations and recovery stop at race start", async () => {
+  const { orders, repository, sent } = await paidTwo();
+  const at = new Date((await repository.read()).event.raceStartUtc);
+  const count = sent.length;
+  const service = new Phase3IntegrationService({ repository });
+  assert.equal((await orders.runScheduledWork(at)).declarationReminders, 0);
+  assert.equal((await service.runScheduledConfirmationRecovery(admin, {}, at)).status, "after_race");
+  assert.equal(sent.length, count);
+});
