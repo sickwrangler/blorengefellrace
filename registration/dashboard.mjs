@@ -243,7 +243,10 @@ async function renderEmailHealth() {
     document.querySelector("#email-failed").textContent = health.initialConfirmations.failed;
     document.querySelector("#email-missing").textContent = health.initialConfirmations.missing;
     const backlog = health.failedCommunicationBacklog;
-    document.querySelector("#email-health-note").textContent = backlog ? `${backlog} failed communication${backlog === 1 ? "" : "s"} require review. Recovery sends require a separate dry run and explicit confirmation.` : "No failed communication backlog is recorded.";
+    const history = health.failedReceiptHistory;
+    document.querySelector("#email-health-note").textContent = history
+      ? `Outstanding failed entry confirmations: ${backlog}. Historical failed attempts: ${history.total}, including ${history.other} other communications. Review other messages separately before any resend.`
+      : "Review the confirmation counts and message history before any resend.";
   } catch {
     document.querySelector("#email-health-note").textContent = "Email health is unavailable.";
   }

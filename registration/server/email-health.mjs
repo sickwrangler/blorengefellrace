@@ -70,14 +70,21 @@ export function reconcileEmailHealth(state, at = new Date()) {
     return summary;
   }, {});
   const failedReceipts = (state.communications ?? []).filter((receipt) => receipt.delivery === "failed");
-  const oldestFailedAt = failedReceipts.map((receipt) => new Date(receipt.createdAt).valueOf()).filter(Number.isFinite).sort((a, b) => a - b)[0];
+  // Preserve every receipt. Only current confirmation obligations can enter automatic recovery.
   const recovery = confirmationRecoveryPlan(state);
+  const outstanding = new Set(recovery.filter(item => item.reason === "failed").map(item => item.registrationId));
+  const unresolved = failedReceipts.filter(item => initial.has(item.template) && outstanding.has(item.registrationId));
+  const oldestFailedAt = unresolved.map((receipt) => new Date(receipt.createdAt).valueOf()).filter(Number.isFinite).sort((a, b) => a - b)[0];
   return {
     asAt: new Date(at).toISOString(),
     expectedConfirmations: expected.length,
     initialConfirmations: { sent: sentCount, failed, missing, withProviderReference },
     otherCommunications: other,
-    failedCommunicationBacklog: failedReceipts.length,
+    failedCommunicationBacklog: outstanding.size,
+    failedReceiptHistory: {
+      total: failedReceipts.length,
+      other: failedReceipts.filter(item => !initial.has(item.template)).length
+    },
     oldestFailedCommunicationAgeMinutes: oldestFailedAt === undefined ? null : Math.max(0, Math.floor((new Date(at).valueOf() - oldestFailedAt) / 60_000)),
     recovery: { required: recovery.length, failed: recovery.filter((item) => item.reason === "failed").length, missing: recovery.filter((item) => item.reason === "missing").length, fingerprint: recoveryFingerprint(recovery) }
   };
