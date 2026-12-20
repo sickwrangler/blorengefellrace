@@ -1,19 +1,23 @@
 .route-intro {
-  display: grid;
-  gap: var(--space-6);
   padding-bottom: var(--space-7);
   border-bottom: 2px solid var(--colour-forest);
 }
 
 .route-intro__image {
   width: 100%;
-  height: clamp(18rem, 55vw, 34rem);
+  margin-block: var(--space-5);
+  height: clamp(14rem, 42vw, 25rem);
   object-fit: cover;
   object-position: center 45%;
 }
 
 .route-map {
-  margin: var(--space-7) 0 var(--space-9);
+  margin: var(--space-6) 0 var(--space-7);
+}
+
+.checkpoint-list {
+  max-width: var(--reading-width);
+  margin-block: var(--space-5);
 }
 
 .interactive-route {
@@ -154,12 +158,6 @@
 }
 
 @media (min-width: 48rem) {
-  .route-intro {
-    grid-template-columns: minmax(0,.8fr) minmax(0,1.2fr);
-    align-items: center;
-    gap: clamp(2.5rem,6vw,6rem);
-  }
-
   .route-step {
     grid-template-columns: minmax(11rem,.55fr) minmax(0,1.45fr);
     align-items: center;

@@ -58,3 +58,55 @@ test("Recce and Kit Swap use the restrained responsive content-image layout", ()
     assert.ok(html.indexOf('class="managed-image managed-image--content"') > html.indexOf('class="reading-width"'), `${file} image should follow its text`);
   }
 });
+
+test("2027 public announcement is independent of the 2026 registration API", () => {
+  for (const file of ["index.html", "enter.html"]) {
+    const html = fs.readFileSync(file, "utf8");
+    assert.ok(html.includes("Saturday 27 November 2027"), file);
+    assert.ok(html.includes("1:00 pm"), file);
+    assert.ok(html.includes("Entries are not open."), file);
+    assert.ok(html.includes("Entries open in September 2027"), file);
+    assert.ok(html.includes("£6 standard · £4 WFRA"), file);
+    assert.ok(html.includes("120 runners"), file);
+    assert.doesNotMatch(html, /data-registration-(?:opening-message|entry-action)/);
+    assert.doesNotMatch(html, /href=["'](?:\/)?registration\/(?:index|start-list)\.html/);
+    assert.match(html, /info\.html#fell-racing/);
+  }
+  const legacy = fs.readFileSync("registration/index.html", "utf8");
+  assert.match(legacy, /This registration service relates to the 2026 event/);
+});
+
+test("2026 results are confirmed without changing the historic results table", () => {
+  const html = fs.readFileSync("result.html", "utf8");
+  const section = html.slice(html.indexOf('id="results-2026"'), html.indexOf('Historical results'));
+  assert.match(section, /Confirmed<\/strong> 28 November 2026 · 91 finishers/);
+  assert.doesNotMatch(section, /provisional|pending timing verification/i);
+  assert.match(section, /Samuel Gunning · 32:57\.5/);
+  assert.equal((section.match(/<tr><td>/g) ?? []).length, 91);
+});
+
+test("fell racing guidance is visible first and linked from all Information pages", () => {
+  for (const file of ["info.html", "recce.html", "kit-swap.html"]) {
+    const html = fs.readFileSync(file, "utf8");
+    assert.match(html, /href="info\.html#fell-racing"/);
+  }
+  const info = fs.readFileSync("info.html", "utf8");
+  assert.match(info, /id="fell-racing" class="tab-content active"/);
+  assert.match(info, /Using GPS to navigate during the race is prohibited/);
+  assert.match(info, /stop to help and alert an official/);
+  assert.match(info, /Bring every item on the/);
+  assert.match(info, /report to the finish/);
+});
+
+test("route page gives checkpoints priority and distinguishes advance maps from navigation", () => {
+  const page = fs.readFileSync("route.html", "utf8");
+  const script = fs.readFileSync("route-map.js", "utf8");
+  assert.match(page, /SO 26985 11848 · 558 m/);
+  assert.match(page, /SO 28400 12369 · 300 m/);
+  assert.match(page, /suggested line is based on the 2026 route/);
+  assert.match(page, /not for navigation while competing/);
+  assert.ok(page.indexOf('id="course-map"') < page.indexOf('id="route-guide-title"'));
+  assert.match(script, /51\.80049, -3\.06025/);
+  assert.match(script, /51\.80536, -3\.03984/);
+  assert.match(script, /dashArray: "8 6"/);
+});
