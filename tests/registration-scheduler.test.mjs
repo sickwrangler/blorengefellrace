@@ -107,3 +107,20 @@ test("scheduler has only a monitored 30-minute timer and remains outside product
   assert.match(proof, /black-tree-04204eb03\.3\.azurestaticapps\.net/);
   assert.doesNotMatch(proof, /(?:sk|rk)_live_/i);
 });
+
+test("race start suppresses scheduled offer mail without disabling expiry", async () => {
+  const { service, repository, sent } = setup();
+  await offerTwo(service);
+  const at = new Date((await repository.read()).waitingListOffers[0].reminderAt);
+  await repository.transaction(state => {
+    state.event.raceStartUtc = at.toISOString();
+    return { ok: true };
+  });
+  const prior = sent.length;
+  const result = await service.runScheduledWork(admin, at);
+  assert.equal(result.reminders, 0);
+  assert.equal(result.withdrawalNotificationRetries.status, "after_race");
+  assert.equal(sent.length, prior);
+  const later = await service.runScheduledWork(admin, new Date(at.getTime() + 86400000 * 3));
+  assert.equal(later.expiredOffers, 1);
+});

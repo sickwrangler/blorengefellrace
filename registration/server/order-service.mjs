@@ -1,7 +1,7 @@
-import { findPaymentForStripeEvent } from "./phase3-integrations.mjs";
+import { findPaymentForStripeEvent, validPaymentIntent } from "./phase3-integrations.mjs";
 import crypto from "node:crypto";
 import { authorize } from "./auth.mjs";
-import { ageOnRaceDate, authorizePrivateInvitation, calculateEntryPrice, capacitySummary, hasWaivedEntryFee, issueManagementToken, managementTokenExpiry, managementTokenIsExpired, validateProductionRunner, waitingListPriorityActive } from "./phase3-domain.mjs";
+import { ageOnRaceDate, authorizePrivateInvitation, calculateEntryPrice, beforeRace, communicationAllowed, needsLatePaymentReview, capacitySummary, hasWaivedEntryFee, issueManagementToken, managementTokenExpiry, managementTokenIsExpired, validateProductionRunner, waitingListPriorityActive } from "./phase3-domain.mjs";
 import { deliverRegistrationCommunication, recordRegistrationCommunication } from "./communications.mjs";
 import { confirmationRecoveryPlan, reconcileEmailHealth, recoveryFingerprint } from "./email-health.mjs";
 
@@ -286,6 +286,7 @@ export class OrderRegistrationService {
       if (!attempt) return { ok: false, code: "EMAIL_OUTBOX_NOT_FOUND" };
       if (attempt.status === "sent") return { ok: true, duplicate: true, sent: 0, attemptId };
       if (attempt.status === "sending") return { ok: true, duplicate: true, inProgress: true, sent: 0, attemptId };
+      if (!communicationAllowed(state, attempt.message?.template, at)) return { ok: false, code: "AFTER_RACE", sent: 0, attemptId };
       const retryable = ["throttled", "provider_5xx", "request_timeout", "network", "email_provider_error", "Error"].includes(attempt.failureCategory);
       if (attempt.status === "failed" && !retryable) return { ok: true, duplicate: true, permanentFailure: true, sent: 0, attemptId };
       if (attempt.retryAfterAt && new Date(attempt.retryAfterAt) > new Date(at)) return { ok: true, duplicate: true, retryNotDue: true, sent: 0, attemptId };
@@ -362,6 +363,7 @@ export class OrderRegistrationService {
   async recoverOneConfirmation(actor, input = {}, at = new Date()) {
     if (!authorize(actor, "manage")) return { ok: false, code: "FORBIDDEN" };
     const prepared = await this.repository.transaction((state) => {
+      if (!beforeRace(state, at)) return { ok: false, code: "AFTER_RACE" };
       ensureCollections(state);
       const plan = confirmationRecoveryPlan(state); const fingerprint = recoveryFingerprint(plan);
       if (!plan.length) return { ok: true, sent: 0, remaining: 0, duplicate: true };
@@ -499,6 +501,9 @@ export class OrderRegistrationService {
       const reject = (result) => recognisedExpiredCheckout ? { ok: true, committedError: result } : result;
       ensureCollections(state); const order = orderForToken(state, token);
       if (!order) return { ok: false, code: "ORDER_NOT_EDITABLE" };
+      const accepting = ["OPEN", "PRIVATE_LIVE"].includes(state.registrationState)
+        || (["development", "local"].includes(state.environment) && state.registrationState === "test");
+      if (!beforeRace(state, at) || (!order.providerProof && !accepting)) return { ok: false, code: "REGISTRATION_NOT_ACCEPTING" };
       if (order.providerProof && !closedProviderProofAvailable(state, this.stripeGateway, this.emailAdapter)) return { ok: false, code: "PROVIDER_PROOF_UNAVAILABLE" };
       let payment = orderPayment(state, order);
       if (order.status === "checkout_pending" && payment?.status === "checkout_pending" && new Date(payment.checkoutExpiresAt) > new Date(at)) {
@@ -554,32 +559,47 @@ export class OrderRegistrationService {
       if (!payment.orderId) return { ok: false, code: "PAYMENT_MISMATCH" };
       const order = state.orders.find((item) => item.id === payment.orderId);
       if (!order) return { ok: false, code: "ORDER_NOT_FOUND" };
+      if (event.type?.startsWith("checkout.session.") && (!object.id || object.id !== payment.checkoutSessionId)) return { ok: false, code: "PAYMENT_MISMATCH" };
       const registrations = registrationsFor(state, order).filter(active);
+      const settled = ["paid", "refunded", "paid_capacity_conflict", "payment_review"].includes(payment.status);
       if (["checkout.session.completed", "checkout.session.async_payment_succeeded"].includes(event.type)) {
         const paid = object.amount_total ?? object.amount_received; const currency = String(object.currency ?? "").toLowerCase();
         if (paid !== payment.expectedAmountPence || currency !== "gbp") return { ok: false, code: "PAYMENT_MISMATCH" };
-        if (["paid", "refunded"].includes(payment.status)) {
+        if (settled) {
           state.processedPaymentEvents.push({ id: event.id, type: event.type, processedAt: iso(at) });
           return { ok: true, duplicate: true, outboxAttemptIds: [] };
         }
-        if (event.type === "checkout.session.completed" && object.payment_status && object.payment_status !== "paid") { payment.status = "processing"; order.status = "payment_processing"; }
+        const pending = event.type === "checkout.session.completed" && object.payment_status === "unpaid";
+        if (!pending && (object.payment_status !== "paid" || !validPaymentIntent(object))) return { ok: false, code: "PAYMENT_NOT_CONFIRMED" };
+        if (pending && ["expired", "failed"].includes(payment.status)) {
+          state.processedPaymentEvents.push({ id: event.id, type: event.type, processedAt: iso(at) });
+          return { ok: true, duplicate: true };
+        }
+        if (pending) { payment.status = "processing"; order.status = "payment_processing"; }
         else {
+          const attempt = payment.checkoutAttempts?.find(item => item.sessionId === object.id);
+          const invalidRoster = !registrations.length || new Set(order.registrationIds).size !== registrations.length || registrations.length !== payment.registrationIds?.length ||
+            registrations.some(entry => !payment.registrationIds.includes(entry.id) || entry.orderId !== order.id);
+          const review = invalidRoster || needsLatePaymentReview(state, registrations, attempt?.createdAt, at);
           const unreserved = registrations.some((registration) => registration.placeStatus === "none");
           const capacityUnavailable = capacitySummary(state).remaining < registrations.length;
           const waitingListConflict = !order.providerProof && waitingListBlocksOrdinaryOrder(state);
-          if (unreserved && (capacityUnavailable || waitingListConflict)) {
+          if (review || (unreserved && (capacityUnavailable || waitingListConflict))) {
             payment.checkoutAttempts = (payment.checkoutAttempts ?? []).map((attempt) => attempt.sessionId === object.id ? { ...attempt, status: "completed", completedAt: iso(at) } : attempt);
-            payment.status = "paid_capacity_conflict"; payment.actualPaidAmountPence = paid; payment.paymentIntentId = typeof object.payment_intent === "string" ? object.payment_intent : object.payment_intent?.id; payment.completedAt = iso(at); payment.webhookReconciliationState = "manual_review"; payment.updatedAt = iso(at);
+            payment.status = review ? "payment_review" : "paid_capacity_conflict"; payment.actualPaidAmountPence = paid; payment.paymentIntentId = typeof object.payment_intent === "string" ? object.payment_intent : object.payment_intent?.id; payment.completedAt = iso(at); payment.webhookReconciliationState = "manual_review"; payment.updatedAt = iso(at);
             order.status = "payment_review"; order.updatedAt = iso(at);
             state.processedPaymentEvents.push({ id: event.id, type: event.type, processedAt: iso(at) });
-            audit(state, "order_payment_capacity_conflict", order.id, { runnerCount: registrations.length, reason: waitingListConflict ? "waiting_list_priority" : "capacity_unavailable" }, at);
+            audit(state, review ? "order_payment_review" : "order_payment_capacity_conflict", order.id, { runnerCount: registrations.length, reason: invalidRoster ? "roster_mismatch" : review ? "late_unreserved_payment" : waitingListConflict ? "waiting_list_priority" : "capacity_unavailable" }, at);
             return { ok: true, orderStatus: order.status, paymentStatus: payment.status, confirmed: 0, manualReview: true, outboxAttemptIds: [] };
           }
           payment.checkoutAttempts = (payment.checkoutAttempts ?? []).map((attempt) => attempt.sessionId === object.id ? { ...attempt, status: "completed", completedAt: iso(at) } : attempt);
           payment.status = "paid"; payment.actualPaidAmountPence = paid; payment.paymentIntentId = typeof object.payment_intent === "string" ? object.payment_intent : object.payment_intent?.id; payment.completedAt = iso(at); payment.webhookReconciliationState = "reconciled"; order.status = "paid"; order.paidAt = iso(at);
+          const prepareMail = beforeRace(state, at);
+          if (!prepareMail) payment.entryMailSuppressedAt = iso(at);
           const outboxAttemptIds = [];
           for (const registration of registrations) {
             registration.placeStatus = "confirmed"; registration.entryStatus = "accepted"; registration.updatedAt = iso(at);
+            if (!prepareMail) continue;
             const runner = runnerFor(state, registration); const management = prepareManagementToken(state, registration.id, at);
             if (declarationView(state, registration).status === "pending") {
               const declarationToken = prepareDeclarationToken(state, registration.id, at);
@@ -590,16 +610,16 @@ export class OrderRegistrationService {
               outboxAttemptIds.push(attempt.id);
             }
           }
-          if (registrations.length > 1) {
+          if (prepareMail && registrations.length > 1) {
             const attempt = prepareOutboxAttempt(state, { orderId: order.id, sourceEventId: event.id, purpose: "purchaser_confirmation", idempotencyKey: `order:${order.id}:purchaser-confirmed`, message: { orderId: order.id, template: "order_payment_confirmed", intendedRecipientAddress: order.purchaserEmail, data: { runnerCount: registrations.length, amountPence: order.totalPence } } }, at);
             outboxAttemptIds.push(attempt.id);
           }
-          audit(state, "order_payment_confirmed", order.id, { runnerCount: registrations.length, totalPence: order.totalPence }, at);
+          audit(state, "order_payment_confirmed", order.id, { entryMail: prepareMail ? "prepared" : "after_race", runnerCount: registrations.length, totalPence: order.totalPence }, at);
           payment.updatedAt = iso(at); order.updatedAt = iso(at); state.processedPaymentEvents.push({ id: event.id, type: event.type, processedAt: iso(at) });
           return { ok: true, orderStatus: order.status, paymentStatus: payment.status, confirmed: registrations.length, outboxAttemptIds };
         }
       } else if (["checkout.session.expired", "checkout.session.async_payment_failed"].includes(event.type)) {
-        if (payment.status !== "paid") { payment.status = event.type === "checkout.session.expired" ? "expired" : "failed"; payment.checkoutAttempts = (payment.checkoutAttempts ?? []).map((attempt) => attempt.sessionId === object.id ? { ...attempt, status: payment.status, expiredAt: iso(at) } : attempt); order.status = "checkout_expired"; registrations.forEach((registration) => { registration.placeStatus = "none"; registration.entryStatus = "draft"; }); audit(state, "order_checkout_released", order.id, { runnerCount: registrations.length }, at); }
+        if (!settled) { payment.status = event.type === "checkout.session.expired" ? "expired" : "failed"; payment.checkoutAttempts = (payment.checkoutAttempts ?? []).map((attempt) => attempt.sessionId === object.id ? { ...attempt, status: payment.status, expiredAt: iso(at) } : attempt); order.status = "checkout_expired"; registrations.forEach((registration) => { registration.placeStatus = "none"; registration.entryStatus = "draft"; }); audit(state, "order_checkout_released", order.id, { runnerCount: registrations.length }, at); }
       } else if (event.type === "charge.refunded") {
         payment.webhookReconciliationState = "refund_event_observed";
       } else if (event.type === "refund.failed") {
@@ -633,6 +653,7 @@ export class OrderRegistrationService {
   recoverDeclarationLink(emailAddress, at = new Date()) {
     const email = normalizeEmail(emailAddress); const generic = { ok: true, message: "If an eligible entry matches, a secure declaration link will be sent." };
     return this.repository.transaction(async (state) => {
+      if (!beforeRace(state, at)) return generic;
       ensureCollections(state); const emailHash = hashToken(email);
       state.declarationRecoveryAttempts = state.declarationRecoveryAttempts.filter((item) => new Date(item.requestedAt) > new Date(new Date(at).getTime() - 24 * 60 * 60_000));
       const recent = state.declarationRecoveryAttempts.filter((item) => item.emailHash === emailHash && new Date(item.requestedAt) > new Date(new Date(at).getTime() - 60 * 60_000));
@@ -660,6 +681,7 @@ export class OrderRegistrationService {
   resendDeclaration(actor, registrationId, at = new Date()) {
     if (!authorize(actor, "manage")) return Promise.resolve({ ok: false, code: "FORBIDDEN" });
     return this.repository.transaction(async (state) => {
+      if (!beforeRace(state, at)) return { ok: false, code: "AFTER_RACE" };
       ensureCollections(state); const registration = state.registrations.find((item) => item.id === registrationId && active(item)); const runner = runnerFor(state, registration);
       if (!registration || !runner) return { ok: false, code: "NOT_FOUND" };
       if (declarationView(state, registration).status === "complete") return { ok: false, code: "DECLARATION_ALREADY_COMPLETE" };
@@ -688,6 +710,7 @@ export class OrderRegistrationService {
     return this.repository.transaction(async (state) => {
       ensureCollections(state); let declarationReminders = 0; let abandonedOrders = 0;
       for (const registration of state.registrations.filter((item) => active(item) && item.placeStatus === "confirmed" && declarationView(state, item).status === "pending")) {
+        if (!beforeRace(state, at)) break;
         const firstDue = registration.declarationInitialSentAt && new Date(at) >= new Date(new Date(registration.declarationInitialSentAt).getTime() + this.reminderPolicy.afterPaymentDays * 86_400_000);
         if (!firstDue || registration.declarationReminderSentAt) continue;
         const runner = runnerFor(state, registration); const token = issueDeclarationToken(state, registration.id, at);

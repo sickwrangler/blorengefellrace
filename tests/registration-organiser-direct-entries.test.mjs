@@ -83,7 +83,8 @@ test("restoring a refunded transfer creates one quiet confirmed place and retain
   assert.deepEqual(sent, []);
 });
 
-test("authorised direct admission and withdrawal check identity and capacity at write time", async () => {
+test("authorised direct admission and withdrawal check identity and capacity at write time", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: Date.parse("2026-11-13T12:00:00Z") });
   const { repository, call, principal, sent } = setup({ existingStartList: 119 });
   const add = { runner: firstRunner, reason: "Organiser decision", confirmFeeWaiver: true };
   assert.equal((await call("POST", directEntries, add, principal(["authenticated"]))).status, 403);

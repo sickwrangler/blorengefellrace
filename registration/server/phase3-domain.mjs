@@ -259,6 +259,12 @@ export function capacitySummary(state) {
   return { capacity: state.event.capacity, confirmed, paymentReserved, offerReserved, reserved, remaining: Math.max(0, state.event.capacity - reserved), waiting: state.waitingList.filter((item) => item.status === "waiting").length };
 }
 
+// Scheduled entry mail has no purpose after the event starts. Keep expiry and settlement running.
+export function beforeRace(state, at) {
+  const start = state.event?.raceStartUtc ?? PHASE3_EVENT.raceStartUtc;
+  return new Date(at).getTime() < Date.parse(start);
+}
+
 export function publicWaitingListAvailable(state, capacity = capacitySummary(state)) {
   if (state.registrationState === "OPEN") return true;
   if (state.environment !== "production" || state.registrationState !== "PRIVATE_LIVE") return false;
@@ -728,4 +734,16 @@ export function releaseRefundedPlace(state, refundRequestId, actor, at = new Dat
   registration.placeStatus = "none"; request.placeReleasedAt = iso(at);
   recordAudit(state, actor, "place_released", registration.id, null, { refundRequestId }, at);
   return { ok: true, registration };
+}
+
+// The processing clock governs delivery, never Stripe's event creation time.
+export function communicationAllowed(state, template, at) {
+  return beforeRace(state, at) || ["refund_requested", "refund_rejected", "refund_completed"].includes(template);
+}
+
+// Financial settlement is independent of admission. Never acquire a place after the start.
+export function needsLatePaymentReview(state, registrations, checkoutAt, at) {
+  return !beforeRace(state, at) && (!checkoutAt || !beforeRace(state, checkoutAt) ||
+    !registrations.length || registrations.some(entry =>
+      !entry.createdAt || !beforeRace(state, entry.createdAt) || !["confirmed", "payment_reserved"].includes(entry.placeStatus)));
 }

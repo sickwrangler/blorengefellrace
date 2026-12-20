@@ -109,7 +109,8 @@ test("concurrent targeted offers cannot overbook the final available place", asy
   assert.equal(capacitySummary(final).reserved, 1);
 });
 
-test("production API protects targeted offer and waiting-list withdrawal routes", async () => {
+test("production API protects targeted offer and waiting-list withdrawal routes", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: Date.parse("2026-11-13T12:00:00Z") });
   const state = baseState();
   const waiting = joinWaitingList(state, waitingRunner(1), { at }).waitingListEntry;
   const { repository, service } = serviceFor(state);
@@ -241,7 +242,8 @@ test("119 confirmed plus one valid offer converts the existing reservation throu
   assert.equal(final.waitingListOffers.length, 1);
 });
 
-test("organiser reconciles a legacy waiting-list payment from Stripe without exceeding capacity or requiring a second payment", async () => {
+test("organiser reconciles a legacy waiting-list payment from Stripe without exceeding capacity or requiring a second payment", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: Date.parse("2026-11-13T12:00:00Z") });
   const state = createProductionBootstrap();
   state.registrationState = state.phase3RegistrationState = "OPEN";
   const waiting = joinWaitingList(state, waitingRunner(1), { at }).waitingListEntry;
@@ -328,7 +330,8 @@ test("organiser reconciles a legacy waiting-list payment from Stripe without exc
   assert.match(sent[0].data.managementUrl, /^https:\/\/race\.example\/registration\/manage\.html#token=/);
 });
 
-test("runner payment check confirms the original waiting-list checkout without its webhook", async () => {
+test("runner payment check confirms the original waiting-list checkout without its webhook", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: Date.parse("2026-11-13T12:00:00Z") });
   const now = new Date();
   const state = createProductionBootstrap();
   state.registrationState = state.phase3RegistrationState = "OPEN";

@@ -1,3 +1,4 @@
+import { confirmationRecoveryPlan } from "../registration/server/email-health.mjs";
 import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
@@ -493,4 +494,177 @@ test("organiser transfer after cutoff requires an explicit audited override", as
   const afterCutoff = new Date("2026-12-01T12:00:00Z"); assert.equal((await phase3.organiserTransfer(admin, target.id, { runner: runner(4) }, afterCutoff)).code, "ORGANISER_OVERRIDE_REQUIRED");
   assert.equal((await phase3.organiserTransfer(admin, target.id, { runner: runner(4), overrideCutoff: true }, afterCutoff)).ok, true);
   const final = await paid.repository.read(); assert.ok(final.auditEvents.find((item) => item.action === "organiser_entry_transferred" && item.after.cutoffOverride === true));
+});
+
+test("inactive states block ordinary Checkout before issuing or returning a session", async () => {
+  for (const mode of ["PAUSED", "CLOSED", "CLOSED_FINAL"]) {
+    for (const status of ["draft", "checkout_expired", "checkout_pending"]) {
+      const { repository, orders, stripeCalls } = setup();
+      const { orderToken } = await createOrder(orders);
+      await add(orders, orderToken, 1, "now");
+      if (status === "checkout_pending") assert.ok((await orders.checkout(orderToken, start)).ok);
+      await repository.transaction(state => {
+        state.registrationState = mode;
+        state.orders[0].status = status;
+        return { ok: true };
+      });
+      const prior = await repository.read();
+      const calls = stripeCalls.checkout.length;
+      assert.equal((await orders.checkout(orderToken, start)).code, "REGISTRATION_NOT_ACCEPTING");
+      assert.equal(stripeCalls.checkout.length, calls);
+      assert.deepEqual(await repository.read(), prior);
+    }
+  }
+});
+
+test("paused orders still reconcile a late payment and approved refund", async () => {
+  const { orders, repository, stripeGateway } = setup();
+  const created = await createOrder(orders);
+  await add(orders, created.orderToken, 1, "now");
+  await orders.checkout(created.orderToken, start);
+  await repository.transaction(state => { state.registrationState = "PAUSED"; return { ok: true }; });
+  const event = { id: "evt_late", type: "checkout.session.completed", data: { object: {
+    id: "cs_test_order_1", amount_total: 600, currency: "gbp", payment_status: "paid",
+    payment_intent: "pi_test_late", metadata: { orderId: created.order.id }
+  } } };
+  assert.ok((await orders.webhook(event, start)).ok);
+  const state = await repository.read();
+  assert.equal(state.payments[0].status, "paid");
+  const { request } = requestRefund(state, state.registrations[0].id, { actorType: "runner" }, start);
+  decideRefund(state, request.id, "approved", admin, start);
+  assert.ok((await executeApprovedStripeRefund(state, request.id, stripeGateway, admin, start)).ok);
+});
+
+test("scheduled declarations and recovery stop at race start", async () => {
+  const { orders, repository, sent } = await paidTwo();
+  const at = new Date((await repository.read()).event.raceStartUtc);
+  const count = sent.length;
+  const service = new Phase3IntegrationService({ repository });
+  assert.equal((await orders.runScheduledWork(at)).declarationReminders, 0);
+  assert.equal((await service.runScheduledConfirmationRecovery(admin, {}, at)).status, "after_race");
+  assert.equal(sent.length, count);
+});
+
+async function pausedGroup() {
+  const fixture = setup();
+  const { orders, repository } = fixture;
+  const { orderToken, order } = await createOrder(orders);
+  await add(orders, orderToken, 1, "now");
+  await add(orders, orderToken, 2, "later");
+  assert.ok((await orders.checkout(orderToken, start)).ok);
+  await repository.transaction(state => { state.registrationState = "PAUSED"; return { ok: true }; });
+  const event = { id: "evt_group", type: "checkout.session.completed", data: { object: {
+    id: "cs_test_order_1", payment_status: "paid", amount_total: 1200, currency: "gbp",
+    payment_intent: "pi_group", metadata: { orderId: order.id }
+  } } };
+  return { ...fixture, event, boundary: new Date((await repository.read()).event.raceStartUtc) };
+}
+
+test("paused group settles at race start without declaration, management, entry or purchaser mail", async () => {
+  const { repository, orders, sent, event, boundary } = await pausedGroup();
+  const initial = await repository.read();
+  const pending = structuredClone(event);
+  pending.id = "evt_unpaid"; pending.data.object.payment_status = "unpaid";
+  assert.equal((await orders.webhook(pending, start)).paymentStatus, "processing");
+  event.type = "checkout.session.async_payment_succeeded";
+  assert.equal((await orders.webhook(event, boundary)).confirmed, 2);
+  assert.ok((await orders.webhook(event, boundary)).duplicate);
+  for (const type of ["checkout.session.expired", "checkout.session.async_payment_failed"]) {
+    await orders.webhook({ ...event, id: type, type }, boundary);
+  }
+  const state = await repository.read();
+  assert.equal(state.registrationState, "PAUSED");
+  assert.equal(state.payments[0].status, "paid");
+  assert.ok(state.registrations.every(r => r.placeStatus === "confirmed"));
+  assert.deepEqual(confirmationRecoveryPlan(state), []);
+  assert.deepEqual(state.auditEvents.slice(0, initial.auditEvents.length), initial.auditEvents);
+  assert.deepEqual(state.managementTokens, initial.managementTokens);
+  assert.deepEqual(state.declarationTokens, initial.declarationTokens);
+  assert.equal(state.emailOutbox.length, 0);
+  assert.deepEqual(sent, []);
+});
+
+test("delayed valid payment after release or a post-start checkout goes to review without admission", async () => {
+  for (const kind of ["released", "new", "missing"]) {
+    const { orders, repository, sent, event, boundary } = await pausedGroup();
+    if (kind === "released") await orders.webhook({ ...event, id: "expiry", type: "checkout.session.expired" }, start);
+    else await repository.transaction(state => {
+      state.payments[0].checkoutAttempts[0].createdAt = kind === "new" ? boundary.toISOString() : null;
+      return { ok: true };
+    });
+    const result = await orders.webhook(event, new Date(boundary.getTime() + 86400000));
+    assert.ok(result.manualReview);
+    assert.equal(result.confirmed, 0);
+    await orders.webhook({ ...event, id: "second_success" }, boundary);
+    const state = await repository.read();
+    assert.equal(state.payments[0].actualPaidAmountPence, 1200);
+    assert.equal(state.payments[0].webhookReconciliationState, "manual_review");
+    assert.ok(state.registrations.every(r => r.placeStatus !== "confirmed"));
+    assert.deepEqual(sent, []);
+  }
+});
+
+test("unknown, inconsistent and unconfirmed payment evidence cannot settle a paused order", async () => {
+  const { orders, repository, sent, event, boundary } = await pausedGroup();
+  for (const patch of [{ id: "unknown" }, { amount_total: 1 }, { currency: "usd" },
+    { payment_status: undefined }, { payment_intent: null }, { metadata: { orderId: "wrong" } }]) {
+    const bad = structuredClone(event);
+    Object.assign(bad.data.object, patch);
+    assert.equal((await orders.webhook(bad, boundary)).ok, false);
+  }
+  assert.equal((await repository.read()).payments[0].status, "checkout_pending");
+  assert.deepEqual(sent, []);
+});
+
+test("pre-race failed delivery is not retried by duplicate event or recovery after the start", async () => {
+  const { orders, repository, event, boundary } = await pausedGroup();
+  let calls = 0;
+  orders.emailAdapter = { async send() { calls++; throw Error("synthetic"); } };
+  assert.equal((await orders.webhook(event, start)).emailFailures, 3);
+  assert.equal(calls, 3);
+  assert.ok((await orders.webhook(event, boundary)).duplicate);
+  assert.equal((await orders.recoverOneConfirmation(admin, {}, boundary)).code, "AFTER_RACE");
+  const state = await repository.read();
+  const id = state.registrations[1].id;
+  assert.equal((await orders.resendDeclaration(admin, id, boundary)).code, "AFTER_RACE");
+  await orders.recoverDeclarationLink(runner(2).email, boundary);
+  const service = new Phase3IntegrationService({ repository, emailAdapter: orders.emailAdapter });
+  await service.recoverManagementLink(runner(2).email, boundary);
+  assert.equal((await service.resendManagementLink(admin, id, boundary)).code, "AFTER_RACE");
+  assert.equal((await service.offerNextWaitingPlace(admin, boundary)).code, "AFTER_RACE");
+  assert.equal((await service.retryWaitingPlaceOfferEmail(admin, "waiting", boundary)).code, "AFTER_RACE");
+  assert.equal(calls, 3);
+  assert.deepEqual((await repository.read()).emailOutbox, state.emailOutbox);
+});
+
+test("post-race approved partial refund uses only the fake provider and cannot be undone by expiry", async () => {
+  const { orders, event, repository, stripeGateway, stripeCalls, boundary, sent } = await pausedGroup();
+  await orders.webhook(event, start);
+  const before = sent.length;
+  const id = await repository.transaction(state => {
+    const { request } = requestRefund(state, state.registrations[0].id, { actorType: "runner" }, start);
+    decideRefund(state, request.id, "approved", admin, start);
+    return request.id;
+  });
+  const service = new Phase3IntegrationService({ repository, stripeGateway, emailAdapter: orders.emailAdapter });
+  assert.ok((await service.refund(admin, id, boundary)).ok);
+  assert.equal(stripeCalls.refund.length, 1);
+  assert.deepEqual(sent.slice(before).map(message => message.template), ["refund_completed"]);
+  await orders.webhook({ ...event, id: "later_expiry", type: "checkout.session.expired" }, boundary);
+  const state = await repository.read();
+  assert.equal(state.refundRequests[0].status, "refunded");
+  assert.equal(state.payments[0].refundedAmountPence, 600);
+  assert.equal(state.registrations[1].placeStatus, "confirmed");
+});
+
+test("verified webhook without order metadata resolves the recorded session, never an unknown session", async () => {
+  const { event, repository, boundary, orders, sent } = await pausedGroup();
+  delete event.data.object.metadata;
+  const service = new Phase3IntegrationService({ repository, emailAdapter: orders.emailAdapter,
+    stripeGateway: { verifyWebhook: () => event } });
+  assert.equal((await service.webhook("fixture", "fixture", boundary)).confirmed, 2);
+  event.id = "unknown_session";
+  event.data.object.id = "wrong_session";
+  assert.equal((await service.webhook("fixture", "fixture", boundary)).code, "PAYMENT_MISMATCH");
+  assert.deepEqual(sent, []);
 });

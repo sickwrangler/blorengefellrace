@@ -235,7 +235,8 @@ test("configured Phase 3 routes report disabled providers and cannot make extern
   assert.equal(webhook.status, 503); assert.deepEqual(webhook.body, { ok: false, code: "INTEGRATION_NOT_CONFIGURED" });
 });
 
-test("v3 Checkout/status and raw signed webhook routes use the Phase 3 integration service", async () => {
+test("v3 Checkout/status and raw signed webhook routes use the Phase 3 integration service", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: Date.parse("2026-11-13T12:00:00Z") });
   const state = createPhase3State({ environment: "development", registrationState: "OPEN" });
   const created = beginProductionRegistration(state, { runner: runner(), declaration: declaration() }, { at });
   state.managementTokens[0].expiresAt = "2099-01-01T00:00:00.000Z";
@@ -308,7 +309,8 @@ test("v3 public Checkout is rate limited and invalid webhook signatures return a
   assert.equal(checkout.status, 429); assert.equal(checkout.body.code, "RATE_LIMITED");
 });
 
-test("registration email supplies a fresh-browser management link without persisting its token", async () => {
+test("registration email supplies a fresh-browser management link without persisting its token", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: Date.parse("2026-11-13T12:00:00Z") });
   const repository = createMemoryRepository(createDatabase({ environment: "development", registrationState: "test" }));
   const mail = controlledEmail();
   const service = new RegistrationService({ repository, paymentAdapter: createMockPaymentAdapter(), emailAdapter: mail.email, publicBaseUrl: "https://development.example" });
@@ -326,7 +328,8 @@ test("registration email supplies a fresh-browser management link without persis
   assert.equal(freshBrowser.registration.emergencyContact.phone, phase2Runner(1).emergencyPhone);
 });
 
-test("management recovery is non-enumerating, rotates tokens and is rate limited", async () => {
+test("management recovery is non-enumerating, rotates tokens and is rate limited", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: Date.parse("2026-11-13T12:00:00Z") });
   const repository = createMemoryRepository(createDatabase({ environment: "development", registrationState: "test" }));
   const mail = controlledEmail();
   const service = new RegistrationService({ repository, paymentAdapter: createMockPaymentAdapter(), emailAdapter: mail.email, publicBaseUrl: "https://development.example" });
@@ -426,4 +429,38 @@ test("organisers can revoke a management link without learning its token", async
   assert.equal((await phase3.revokeManagementLink({ authenticated: false }, created.registration.id, at)).code, "FORBIDDEN");
   assert.equal((await phase3.revokeManagementLink(admin, created.registration.id, at)).revoked, 1);
   assert.equal((await phase3.managementEntry(created.managementToken, at)).code, "MANAGEMENT_TOKEN_EXPIRED");
+});
+
+test("individual paused settlement blocks entry mail and preserves transactional refund delivery", async () => {
+  const { state, payment } = await checkedOut();
+  state.registrationState = "PAUSED";
+  const boundary = new Date(state.event.raceStartUtc);
+  const repository = createMemoryRepository(state);
+  const sent = [];
+  const service = new Phase3IntegrationService({ repository, emailAdapter: {
+    async send(message) { sent.push(message.template); return { delivery: "sent" }; }
+  } });
+  const paid = stripeEvent("checkout.session.completed", payment);
+  const result = await service.reconcileSinglePayment(paid, boundary);
+  assert.equal(result.paymentStatus, "paid");
+  assert.equal(result.entryMail, "after_race");
+  assert.deepEqual(sent, []);
+  const refund = stripeEvent("charge.refunded", payment, { id: "ch_synthetic" });
+  assert.equal((await service.reconcileSinglePayment(refund, boundary)).paymentStatus, "refunded");
+  await service.reconcileSinglePayment(refund, boundary);
+  await service.reconcileSinglePayment({ ...paid, id: "late_success" }, boundary);
+  await service.reconcileSinglePayment(stripeEvent("checkout.session.expired", payment), boundary);
+  assert.deepEqual(sent, ["refund_completed"]);
+  assert.equal((await repository.read()).payments[0].status, "refunded");
+});
+
+test("released single payment is recorded for review after race day without a new place", async () => {
+  const { state, registration, payment } = await checkedOut();
+  const boundary = new Date(state.event.raceStartUtc);
+  registration.placeStatus = "none";
+  const event = stripeEvent("checkout.session.completed", payment);
+  const result = reconcileStripeEvent(state, event, { at: boundary });
+  assert.ok(result.manualReview);
+  assert.equal(payment.actualPaidAmountPence, payment.expectedAmountPence);
+  assert.equal(registration.placeStatus, "none");
 });
