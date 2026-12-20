@@ -106,7 +106,8 @@ test("production API omits development routes and protects aggregate storage dia
   assert.deepEqual(diagnostic.body, { ok: true, metrics: storageMetrics });
 });
 
-test("full production registration accepts minimal waiting-list joins and reports the queue", async () => {
+test("full production registration accepts minimal waiting-list joins and reports the queue", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: Date.parse("2026-11-13T12:00:00Z") });
   const state = createProductionBootstrap(); transitionRegistrationState(state, "OPEN", organiser);
   for (let number = 1; number <= state.event.capacity; number += 1) state.registrations.push({ id: `registration_${number}`, entryStatus: "accepted", placeStatus: "confirmed" });
   const repository = createMemoryRepository(state);
@@ -139,7 +140,8 @@ test("full production registration accepts minimal waiting-list joins and report
   assert.deepEqual(capacitySummary(final), { capacity: 120, confirmed: 119, paymentReserved: 1, offerReserved: 0, reserved: 120, remaining: 0, waiting: 0 });
 });
 
-test("PRIVATE_LIVE exposes only the public waiting list for a race that has filled or opened", async () => {
+test("PRIVATE_LIVE exposes only the public waiting list for a race that has filled or opened", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: Date.parse("2026-11-13T12:00:00Z") });
   const state = createProductionBootstrap();
   transitionRegistrationState(state, "PRIVATE_LIVE", organiser);
   const repository = createMemoryRepository(state);

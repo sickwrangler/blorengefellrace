@@ -1,5 +1,5 @@
 import crypto from "node:crypto";
-import { acceptedWaitingListRegistration, beforeRace, capacitySummary, expireWaitingListOffers, hasWaivedEntryFee, waitingListPriorityActive } from "./phase3-domain.mjs";
+import { acceptedWaitingListRegistration, beforeRace, needsLatePaymentReview, capacitySummary, expireWaitingListOffers, hasWaivedEntryFee, waitingListPriorityActive } from "./phase3-domain.mjs";
 
 export const CHECKOUT_RESERVATION_MINUTES = 30;
 export const PAYMENT_CURRENCY = "gbp";
@@ -100,6 +100,7 @@ export async function beginStripeCheckout(state, registrationId, gateway, { succ
   const runner = state.runners.find((item) => item.id === registration?.runnerId);
   const payment = paymentFor(state, registrationId);
   if (!registration || !runner || !payment) return { ok: false, code: "NOT_FOUND" };
+  if (payment.status === "payment_review") return { ok: false, code: "PAYMENT_REVIEW_REQUIRED" };
   if (payment.status === "paid") return { ok: false, code: "ALREADY_PAID" };
   const waitingListEntry = acceptedWaitingListRegistration(state, registrationId);
   if (waitingListEntry && (waitingListCheckoutNeedsReview(payment, at) || ["processing", "refunded"].includes(payment.status))) {
@@ -114,7 +115,7 @@ export async function beginStripeCheckout(state, registrationId, gateway, { succ
   const created = await gateway.createCheckoutSession({ registrationId, paymentId: payment.id, priorCheckoutSessionId: waitingListEntry ? payment.checkoutSessionId : null, amountPence: payment.priceActuallyChargedPence, currency: PAYMENT_CURRENCY, successUrl, cancelUrl, at });
   if (!created?.id || !created?.url || !created?.expiresAt) return { ok: false, code: "CHECKOUT_CREATE_FAILED" };
   Object.assign(payment, {
-    provider: "stripe", providerMode: gateway.mode, status: "checkout_pending", checkoutSessionId: created.id,
+    provider: "stripe", providerMode: gateway.mode, status: "checkout_pending", checkoutSessionId: created.id, checkoutCreatedAt: iso(at),
     checkoutUrl: created.url, checkoutExpiresAt: created.expiresAt, expectedAmountPence: payment.priceActuallyChargedPence,
     actualPaidAmountPence: null, currency: PAYMENT_CURRENCY, paymentIntentId: null, completedAt: null,
     refundState: "not_requested", webhookReconciliationState: "awaiting_event", updatedAt: iso(at), externalCall: true
@@ -125,6 +126,11 @@ export async function beginStripeCheckout(state, registrationId, gateway, { succ
 }
 
 function stripeObject(event) { return event?.data?.object ?? {}; }
+export function validPaymentIntent(object) {
+  const id = object.payment_intent?.id ?? object.payment_intent;
+  return typeof id === "string" && id.trim().length > 0;
+}
+
 export function findPaymentForStripeEvent(state, object) {
   const intentId = typeof object.payment_intent === "string" ? object.payment_intent : object.payment_intent?.id;
   const present = (value) => typeof value === "string" && value.length > 0;
@@ -154,6 +160,11 @@ export function reconcileStripeEvent(state, event, { at = new Date() } = {}) {
   const { payment } = match;
   const registration = state.registrations.find((item) => item.id === payment.registrationId);
   if (!registration) return { ok: false, code: "NOT_FOUND" };
+  if (event.type.startsWith("checkout.session.") && (!object.id || object.id !== payment.checkoutSessionId)) return { ok: false, code: "PAYMENT_MISMATCH" };
+  if (payment.status === "payment_review" && event.type.startsWith("checkout.session.")) {
+    state.processedPaymentEvents.push({ id: event.id, type: event.type, processedAt: iso(at) });
+    return { ok: true, manualReview: true, duplicate: true };
+  }
   const success = ["checkout.session.completed", "checkout.session.async_payment_succeeded"].includes(event.type);
   if (success) {
     if (payment.status === "paid" || payment.status === "refunded") {
@@ -177,22 +188,39 @@ export function reconcileStripeEvent(state, event, { at = new Date() } = {}) {
       audit(state, "stripe_payment_processing", registration.id, {}, at);
       return { ok: true, paymentStatus: payment.status, placeStatus: registration.placeStatus };
     }
+    if (!validPaymentIntent(object)) return { ok: false, code: "PAYMENT_NOT_CONFIRMED" };
+    if (needsLatePaymentReview(state, [registration], payment.checkoutCreatedAt, at)) {
+      Object.assign(payment, { status: "payment_review", actualPaidAmountPence: paid,
+        paymentIntentId: object.payment_intent?.id ?? object.payment_intent ?? payment.paymentIntentId,
+        completedAt: iso(at), updatedAt: iso(at), webhookReconciliationState: "manual_review" });
+      state.processedPaymentEvents.push({ id: event.id, type: event.type, processedAt: iso(at) });
+      audit(state, "stripe_payment_review", registration.id, { reason: "late_or_unverified_reservation", paid }, at);
+      return { ok: true, manualReview: true, paymentStatus: payment.status, placeStatus: registration.placeStatus };
+    }
     if (registration.placeStatus !== "payment_reserved" && registration.placeStatus !== "confirmed" && capacitySummary(state).remaining < 1) {
       return { ok: false, code: "PAID_CAPACITY_CONFLICT" };
     }
     if (acceptedWaitingListRegistration(state, registration.id)) registration.entryStatus = "accepted";
     registration.placeStatus = "confirmed";
+    if (!beforeRace(state, at)) payment.entryMailSuppressedAt = iso(at);
     payment.status = "paid"; payment.actualPaidAmountPence = paid; payment.paymentIntentId = typeof object.payment_intent === "string" ? object.payment_intent : object.payment_intent?.id ?? payment.paymentIntentId;
     payment.completedAt = iso(at); payment.webhookReconciliationState = "reconciled";
     resolveReservationReview(state, payment, "payment_confirmed", at);
     audit(state, "stripe_payment_confirmed", registration.id, { actualPaidAmountPence: paid, currency }, at);
   } else if (event.type === "checkout.session.expired" || event.type === "checkout.session.async_payment_failed") {
-    if (["paid", "refunded"].includes(payment.status)) return { ok: true, duplicate: true };
+    if (["paid", "refunded"].includes(payment.status)) {
+      state.processedPaymentEvents.push({ id: event.id, type: event.type, processedAt: iso(at) });
+      return { ok: true, duplicate: true };
+    }
     payment.status = event.type === "checkout.session.expired" ? "expired" : "failed";
     payment.webhookReconciliationState = "reconciled"; registration.placeStatus = "none";
     resolveReservationReview(state, payment, "provider_nonpayment_confirmed", at);
     audit(state, event.type === "checkout.session.expired" ? "stripe_checkout_expired" : "stripe_payment_failed", registration.id, {}, at);
   } else if (event.type === "charge.refunded") {
+    if (payment.status === "refunded") {
+      state.processedPaymentEvents.push({ id: event.id, type: event.type, processedAt: iso(at) });
+      return { ok: true, duplicate: true };
+    }
     payment.status = "refunded"; payment.refundState = "refunded"; payment.refundedAt = iso(at);
     if (registration.entryStatus !== "withdrawn") registration.entryStatus = "place_released";
     registration.placeStatus = "none";

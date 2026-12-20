@@ -735,3 +735,15 @@ export function releaseRefundedPlace(state, refundRequestId, actor, at = new Dat
   recordAudit(state, actor, "place_released", registration.id, null, { refundRequestId }, at);
   return { ok: true, registration };
 }
+
+// The processing clock governs delivery, never Stripe's event creation time.
+export function communicationAllowed(state, template, at) {
+  return beforeRace(state, at) || ["refund_requested", "refund_rejected", "refund_completed"].includes(template);
+}
+
+// Financial settlement is independent of admission. Never acquire a place after the start.
+export function needsLatePaymentReview(state, registrations, checkoutAt, at) {
+  return !beforeRace(state, at) && (!checkoutAt || !beforeRace(state, checkoutAt) ||
+    !registrations.length || registrations.some(entry =>
+      !entry.createdAt || !beforeRace(state, entry.createdAt) || !["confirmed", "payment_reserved"].includes(entry.placeStatus)));
+}

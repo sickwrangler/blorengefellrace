@@ -1,6 +1,6 @@
 import crypto from "node:crypto";
 import { authorize } from "./auth.mjs";
-import { acceptedWaitingListRegistration, acceptWaitingListOffer, authorizePrivateInvitation, cancelWaitingListOffer, beforeRace, capacitySummary, createNextWaitingListOffer, createWaitingListOffer, decideRefund, declineWaitingListOffer, hasWaivedEntryFee, inspectPrivateInvitation, issueManagementToken, managementTokenIsExpired, PHASE3_EVENT, publicWaitingListAvailable, registrationEmergencyContact, registrationReference, requestRefund, validateProductionRunner, withdrawRegistration, withdrawWaitingListEntry } from "./phase3-domain.mjs";
+import { acceptedWaitingListRegistration, acceptWaitingListOffer, authorizePrivateInvitation, cancelWaitingListOffer, beforeRace, communicationAllowed, capacitySummary, createNextWaitingListOffer, createWaitingListOffer, decideRefund, declineWaitingListOffer, hasWaivedEntryFee, inspectPrivateInvitation, issueManagementToken, managementTokenIsExpired, PHASE3_EVENT, publicWaitingListAvailable, registrationEmergencyContact, registrationReference, requestRefund, validateProductionRunner, withdrawRegistration, withdrawWaitingListEntry } from "./phase3-domain.mjs";
 import { findPaymentForStripeEvent, beginStripeCheckout, completeApprovedStripeRefund, failApprovedStripeRefund, prepareApprovedStripeRefund, processScheduledRegistrationWork, reconcileStripeEvent, runnerPaymentState } from "./phase3-integrations.mjs";
 import { deliverRegistrationCommunication } from "./communications.mjs";
 import { OrderRegistrationService, issueDeclarationToken, prepareRegistrationEmailOutboxAttempt } from "./order-service.mjs";
@@ -205,7 +205,7 @@ export class Phase3IntegrationService {
     if (!this.stripeGateway) return Promise.resolve({ ok: false, code: "PAYMENTS_UNAVAILABLE" });
     return this.repository.transaction(async (state) => {
       const accepting = (["local", "development"].includes(state.environment) && (state.registrationState === "test" || ["PRIVATE_LIVE", "OPEN"].includes(state.registrationState))) || (state.environment === "production" && ["PRIVATE_LIVE", "OPEN"].includes(state.registrationState));
-      if (!accepting) return { ok: false, code: "REGISTRATION_NOT_ACCEPTING" };
+      if (!accepting || !beforeRace(state, at)) return { ok: false, code: "REGISTRATION_NOT_ACCEPTING" };
       const access = managementAccess(state, managementToken, at);
       if (!access.ok) return access;
       if (!activeRegistration(access.registration)) return { ok: false, code: "ENTRY_INACTIVE" };
@@ -232,6 +232,7 @@ export class Phase3IntegrationService {
     const email = normalizeEmail(emailAddress);
     const generic = { ok: true, message: "If an eligible entry matches, a secure link will be sent." };
     try { await this.repository.transaction(async (state) => {
+      if (!beforeRace(state, at)) return generic;
       state.managementRecoveryAttempts ??= [];
       const emailHash = hashToken(email);
       const recent = state.managementRecoveryAttempts.filter((item) => item.emailHash === emailHash && new Date(item.requestedAt) > new Date(new Date(at).getTime() - 60 * 60_000));
@@ -433,6 +434,7 @@ export class Phase3IntegrationService {
   resendManagementLink(actor, registrationId, at = new Date()) {
     if (!authorize(actor, "manage")) return Promise.resolve({ ok: false, code: "FORBIDDEN" });
     return this.repository.transaction(async (state) => {
+      if (!beforeRace(state, at)) return { ok: false, code: "AFTER_RACE" };
       const registration = state.registrations.find((item) => item.id === registrationId && activeRegistration(item)); const runner = runnerFor(state, registration);
       if (!registration || !runner) return { ok: false, code: "NOT_FOUND" };
       const issued = issueManagementToken(state, registration.id, actor, at);
@@ -518,9 +520,10 @@ export class Phase3IntegrationService {
     let event; try { event = this.stripeGateway.verifyWebhook(rawBody, signature); } catch { return Promise.resolve({ ok: false, code: "INVALID_WEBHOOK_SIGNATURE" }); }
     if (event?.data?.object?.metadata?.orderId) return this.orders.webhook(event, at);
     const providerPaymentIntent = event?.data?.object?.payment_intent?.id ?? event?.data?.object?.payment_intent;
-    if (providerPaymentIntent) {
+    const sessionId = event?.type?.startsWith("checkout.session.") && event.data?.object?.id;
+    if (providerPaymentIntent || sessionId) {
       const snapshot = await this.repository.read();
-      if (snapshot.payments.some((item) => item.orderId && item.paymentIntentId === providerPaymentIntent)) return this.orders.webhook(event, at);
+      if (snapshot.payments.some((item) => item.orderId && ((providerPaymentIntent && item.paymentIntentId === providerPaymentIntent) || (sessionId && item.checkoutSessionId === sessionId)))) return this.orders.webhook(event, at);
     }
     return this.reconcileSinglePayment(event, at);
   }
@@ -544,8 +547,15 @@ export class Phase3IntegrationService {
       const { payment } = findPaymentForStripeEvent(state, object);
       const registration = state.registrations.find((item) => item.id === payment?.registrationId);
       const runner = runnerFor(state, registration);
-      const template = result.paymentStatus === "paid" ? "entry_confirmed" : result.paymentStatus === "failed" ? "payment_unsuccessful" : result.paymentStatus === "refunded" ? "refund_completed" : null;
+      if (expectedPayment) state.auditEvents.push({
+        id: `audit_${crypto.randomUUID()}`, occurredAt: iso(at),
+        action: actor.actorType === "runner" ? "stripe_payment_checked_by_runner" : "stripe_payment_checked_by_organiser",
+        subjectId: registration.id, actorType: actor.actorType, actorId: actor.id ?? null,
+        environment: state.environment, before: null, after: { paymentStatus: result.paymentStatus }
+      });
+      const template = event.type === "refund.failed" ? null : result.paymentStatus === "paid" ? "entry_confirmed" : result.paymentStatus === "failed" ? "payment_unsuccessful" : result.paymentStatus === "refunded" ? "refund_completed" : null;
       if (!template || !runner) return result;
+      if (!communicationAllowed(state, template, at)) return { ...result, entryMail: "after_race" };
 
       const data = { runnerName: `${runner.firstName} ${runner.lastName}` };
       let managementTokenId = null;
@@ -563,12 +573,6 @@ export class Phase3IntegrationService {
           raceInfoUrl: `${this.publicBaseUrl}/info.html`
         });
       }
-      if (expectedPayment) state.auditEvents.push({
-        id: `audit_${crypto.randomUUID()}`, occurredAt: iso(at),
-        action: actor.actorType === "runner" ? "stripe_payment_checked_by_runner" : "stripe_payment_checked_by_organiser",
-        subjectId: registration.id, actorType: actor.actorType, actorId: actor.id ?? null,
-        environment: state.environment, before: null, after: { paymentStatus: result.paymentStatus }
-      });
       const attempt = prepareRegistrationEmailOutboxAttempt(state, {
         registrationId: registration.id, sourceEventId: event.id, managementTokenId,
         purpose: template === "entry_confirmed" ? "initial_confirmation" : template,
@@ -596,7 +600,7 @@ export class Phase3IntegrationService {
     return this.repository.transaction((state) => {
       const payment = state.payments.find((item) => item.registrationId === registrationId);
       if (!payment?.reservationReview) return { ok: true };
-      const code = result.ok ? "PAYMENT_CONFIRMED" : result.code;
+      const code = result.manualReview ? "PAYMENT_REVIEW_REQUIRED" : result.ok ? "PAYMENT_CONFIRMED" : result.code;
       Object.assign(payment.reservationReview, { lastCheckedAt: iso(at), lastCheckCode: code });
       state.auditEvents.push({ id: `audit_${crypto.randomUUID()}`, occurredAt: iso(at),
         action: "waiting_list_payment_review_checked", subjectId: registrationId,
@@ -679,7 +683,7 @@ export class Phase3IntegrationService {
   joinWaitingList(input, at = new Date(), invitationToken = null) {
     return this.repository.transaction(async (state) => {
       const accepting = (["local", "development"].includes(state.environment) && (state.registrationState === "test" || ["PRIVATE_LIVE", "OPEN"].includes(state.registrationState))) || (state.environment === "production" && ["PRIVATE_LIVE", "OPEN"].includes(state.registrationState));
-      if (!accepting) return { ok: false, code: "REGISTRATION_NOT_ACCEPTING" };
+      if (!accepting || !beforeRace(state, at)) return { ok: false, code: "REGISTRATION_NOT_ACCEPTING" };
       const requiresInvitation = state.environment === "production" && state.registrationState === "PRIVATE_LIVE"
         && (Boolean(invitationToken) || !publicWaitingListAvailable(state));
       if (requiresInvitation) {
@@ -704,6 +708,7 @@ export class Phase3IntegrationService {
 
   acceptWaitingPlace(invitationToken, input, at = new Date()) {
     return this.repository.transaction((state) => {
+      if (!beforeRace(state, at)) return { ok: false, code: "AFTER_RACE" };
       const result = acceptWaitingListOffer(state, invitationToken, input, at);
       if (!result.ok) return result;
       return { ok: true, registrationId: result.registration.id, managementToken: result.managementToken, pricing: result.pricing };
@@ -713,6 +718,7 @@ export class Phase3IntegrationService {
   async offerNextWaitingPlace(actor, at = new Date()) {
     if (!authorize(actor, "manage")) return { ok: false, code: "FORBIDDEN" };
     const prepared = await this.repository.transaction((state) => {
+      if (!beforeRace(state, at)) return { ok: false, code: "AFTER_RACE" };
       const result = createNextWaitingListOffer(state, actor, at);
       if (!result.ok) return result;
       return prepareWaitingListOfferDelivery(state, result, this.publicBaseUrl, at);
@@ -725,6 +731,7 @@ export class Phase3IntegrationService {
   async offerWaitingPlace(actor, waitingListId, { reason = null } = {}, at = new Date()) {
     if (!authorize(actor, "manage")) return { ok: false, code: "FORBIDDEN" };
     const prepared = await this.repository.transaction((state) => {
+      if (!beforeRace(state, at)) return { ok: false, code: "AFTER_RACE" };
       const result = createWaitingListOffer(state, waitingListId, actor, { reason }, at);
       if (!result.ok) return result;
       return prepareWaitingListOfferDelivery(state, result, this.publicBaseUrl, at);
@@ -742,6 +749,7 @@ export class Phase3IntegrationService {
   async retryWaitingPlaceOfferEmail(actor, waitingListId, at = new Date()) {
     if (!authorize(actor, "manage")) return { ok: false, code: "FORBIDDEN" };
     const prepared = await this.repository.transaction((state) => {
+      if (!beforeRace(state, at)) return { ok: false, code: "AFTER_RACE" };
       const offer = state.waitingListOffers.find((item) => item.waitingListId === waitingListId && item.status === "offered");
       if (!offer) return { ok: false, code: "OFFER_NOT_ACTIVE" };
       const attempt = state.emailOutbox?.find((item) => item.waitingListOfferId === offer.id && item.purpose === "waiting_list_offer" && item.status !== "superseded");
@@ -788,7 +796,9 @@ export class Phase3IntegrationService {
     if (!authorize(actor, "manage")) return { ok: false, code: "FORBIDDEN" };
     if (!Number.isInteger(maxMessages) || maxMessages < 1 || maxMessages > 4) return { ok: false, code: "INVALID_RETRY_BATCH_SIZE" };
     const purposes = includeTransfers ? LIFECYCLE_NOTIFICATION_PURPOSES : WITHDRAWAL_NOTIFICATION_PURPOSES;
-    const due = ((await this.repository.read()).emailOutbox ?? [])
+    const snapshot = await this.repository.read();
+    if (!beforeRace(snapshot, at)) return { ok: true, sent: 0, status: "after_race" };
+    const due = (snapshot.emailOutbox ?? [])
       .filter((item) => purposes.has(item.purpose)
         && ["prepared", "failed"].includes(item.status)
         && item.message
