@@ -10,6 +10,8 @@ import { authorize, developmentActor, staticWebAppActor } from "../registration/
 import { createApi } from "../registration/server/api.mjs";
 
 const runner = (number = 1, overrides = {}) => ({ firstName: `Runner ${number}`, lastName: "Example", email: `phase2-${number}@example.com`, phone: "+44 7700 900123", addressLine1: "1 Example Street", addressLine2: "", city: "Abergavenny", postcode: "NP7 5AA", dateOfBirth: "1990-06-15", genderCategory: "Female", club: "Example Harriers", wfraMember: false, wfraMembershipNumber: "", emergencyName: "Sam Example", emergencyPhone: "07700 900456", declarationName: `Runner ${number} Example`, declarationSignatoryRole: "Competitor", acceptDeclaration: true, acceptTerms: true, acceptPrivacy: true, termsVersion: "prototype-2026-09", privacyVersion: "prototype-2026-09", ...overrides });
+// Private invitation fixtures must remain active regardless of the date CI runs.
+const futureInvitationExpiry = () => new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString();
 const admin = { authenticated: true, role: "administrator", actorType: "development_organiser", id: "local:administrator" };
 function setup(options = {}) { const repository = createMemoryRepository(createDatabase(options)); const paymentAdapter = createMockPaymentAdapter(); const emailAdapter = createCapturedEmailAdapter(); return { repository, service: new RegistrationService({ repository, paymentAdapter, emailAdapter }), paymentAdapter, emailAdapter }; }
 
@@ -127,7 +129,7 @@ test("a non-member does not retain a stale hidden WFRA number", async () => {
 
 test("public private-access API returns one generic response after server-side revocation", async () => {
   const { service } = setup(); const api = createApi({ service, environment: "local" });
-  const invitation = await service.createPrivateInvitation(admin, { kind: "registration", expiresAt: "2026-12-01T12:00:00Z" });
+  const invitation = await service.createPrivateInvitation(admin, { kind: "registration", expiresAt: futureInvitationExpiry() });
   const request = { method: "GET", pathname: "/api/v2/private-access", hostname: "127.0.0.1", query: { purpose: "registration" }, headers: { "x-private-invitation": invitation.token } };
   assert.equal((await api(request)).status, 200);
   await service.revokePrivateInvitation(admin, invitation.invitation.id);
@@ -136,7 +138,7 @@ test("public private-access API returns one generic response after server-side r
 
 test("organiser expiry persists and the original invitation token is never listed again", async () => {
   const { service } = setup();
-  const invitation = await service.createPrivateInvitation(admin, { kind: "waiting_list_join", expiresAt: "2026-12-01T12:00:00Z" });
+  const invitation = await service.createPrivateInvitation(admin, { kind: "waiting_list_join", expiresAt: futureInvitationExpiry() });
   assert.equal((await service.inspectPrivateAccess(invitation.token, "waiting_list_join")).ok, true);
   assert.equal((await service.expirePrivateInvitation(admin, invitation.invitation.id)).ok, true);
   assert.equal((await service.inspectPrivateAccess(invitation.token, "waiting_list_join")).code, "LINK_UNAVAILABLE");
@@ -202,10 +204,10 @@ test("organiser API rejects anonymous requests and permits explicit local identi
 test("organiser private-link controls create hashed metadata, list safely and revoke", async () => {
   const { service, repository } = setup();
   const api = createApi({ service, environment: "local" });
-  const anonymous = await api({ method: "POST", pathname: "/api/v2/organiser/private-invitations", hostname: "127.0.0.1", body: { kind: "registration", expiresAt: "2026-12-01T12:00:00Z" } });
+  const anonymous = await api({ method: "POST", pathname: "/api/v2/organiser/private-invitations", hostname: "127.0.0.1", body: { kind: "registration", expiresAt: futureInvitationExpiry() } });
   assert.equal(anonymous.status, 403);
   const context = { hostname: "127.0.0.1", headers: { "x-development-organiser": "enabled" } };
-  const created = await api({ ...context, method: "POST", pathname: "/api/v2/organiser/private-invitations", body: { kind: "registration", expiresAt: "2026-12-01T12:00:00Z" } });
+  const created = await api({ ...context, method: "POST", pathname: "/api/v2/organiser/private-invitations", body: { kind: "registration", expiresAt: futureInvitationExpiry() } });
   assert.equal(created.status, 201); assert.ok(created.body.token.length >= 40);
   assert.equal(JSON.stringify(await repository.read()).includes(created.body.token), false);
   const listed = await api({ ...context, method: "GET", pathname: "/api/v2/organiser/private-invitations" });
@@ -218,7 +220,7 @@ test("an already-open registration page cannot submit after its private link is 
   const { service } = setup();
   const created = await service.createPrivateInvitation(admin, {
     kind: "registration",
-    expiresAt: "2026-12-01T12:00:00Z"
+    expiresAt: futureInvitationExpiry()
   });
   assert.equal(created.ok, true);
 
@@ -283,10 +285,12 @@ test("development reset clears synthetic records while preserving event configur
   assert.equal(after.testProgress.resetCompleted, true);
 });
 
-test("source contains no runner payload logging and the entry page links to gated registration", () => {
+test("source contains no runner payload logging and the off-season entry page does not expose the previous event", () => {
   const sources = ["registration/server/service.mjs", "registration/server/api.mjs", "scripts/start-registration-phase2.mjs"].map((file) => fs.readFileSync(new URL(`../${file}`, import.meta.url), "utf8")).join("\n");
   assert.doesNotMatch(sources, /console\.(log|error)\((input|body|runner|normalized|request)/i);
   const entryPage = fs.readFileSync(new URL("../enter.html", import.meta.url), "utf8");
-  assert.match(entryPage, /<a\b[^>]*href="registration\/index\.html"[^>]*data-registration-entry-action[^>]*>Check entry status<\/a>/i);
+  assert.match(entryPage, /Entries are not open\./);
+  assert.match(entryPage, /Entries open in September 2027/);
+  assert.doesNotMatch(entryPage, /href=["'](?:\/)?registration\/(?:index|start-list)\.html["']|data-registration-(?:opening-message|entry-action)/i);
   assert.doesNotMatch(entryPage, /google\.com\/forms|google-form-iframe|Previous registration form/i);
 });
