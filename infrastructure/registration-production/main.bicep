@@ -190,8 +190,8 @@ var alertDefinitions = [
   { name: 'registration-email-failures', description: 'Transactional email failures after bounded retry', query: 'traces | where message == "registration_email_delivery_failed"' }
   { name: 'registration-email-throttling', description: 'ACS throttling reached the application after SDK retry', query: 'traces | where message has_any ("registration_email_retry_scheduled", "registration_email_retry_deferred") and tostring(customDimensions.category) == "throttled"' }
   { name: 'registration-confirmation-missing', description: 'A paid confirmed registration has no initial confirmation receipt', query: 'traces | where message == "registration_confirmation_missing"' }
-  { name: 'registration-email-failed-backlog', description: 'Failed communication backlog remains for organiser recovery', query: 'traces | where message == "registration_email_failed_backlog"' }
-  { name: 'registration-scheduler-heartbeat', description: 'No scheduler success for 75 minutes while registration is active', query: 'traces | where message == "Production registration scheduled work completed" | summarize lastSuccess=max(timestamp) | where lastSuccess < ago(75m)' }
+  { name: 'registration-email-failed-backlog', description: 'Unresolved initial confirmation failures require organiser review', query: 'traces | where message contains "registration_email_failed_backlog"' }
+  { name: 'registration-scheduler-heartbeat', description: 'No scheduler success for 75 minutes while registration is active', query: 'traces | where timestamp >= ago(75m) and message contains "Production registration scheduled work completed" | summarize completions=count() | where completions == 0' }
   { name: 'registration-state-write-failures', description: 'A production registration state write failed outside normal ETag conflict handling', query: 'traces | where message == "registration_state_write_failed"' }
   { name: 'registration-order-creation-5xx', description: 'Repeated POST /api/v4/orders server failures', query: 'traces | where message == "registration_order_creation_5xx" | summarize failures=count() by bin(timestamp, 5m) | where failures >= 2' }
   { name: 'registration-table-sas-expiry', description: 'Production Table credential expiry metadata is missing or within 30 days', query: 'traces | where message in ("registration_table_sas_expiry_unknown", "registration_table_sas_expiry_30_days", "registration_table_sas_expiry_14_days", "registration_table_sas_expiry_7_days")' }
@@ -206,6 +206,7 @@ resource alerts 'Microsoft.Insights/scheduledQueryRules@2023-03-15-preview' = [f
     enabled: true
     evaluationFrequency: 'PT5M'
     windowSize: 'PT15M'
+    overrideQueryTimeRange: alert.name == 'registration-scheduler-heartbeat' ? 'PT2H' : 'PT15M'
     scopes: [applicationInsights.id]
     criteria: { allOf: [{ query: alert.query, timeAggregation: 'Count', operator: 'GreaterThan', threshold: 0, failingPeriods: { numberOfEvaluationPeriods: 1, minFailingPeriodsToAlert: 1 } }] }
     actions: { actionGroups: [actionGroup.id] }

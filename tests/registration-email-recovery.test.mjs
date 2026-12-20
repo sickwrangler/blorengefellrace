@@ -219,3 +219,20 @@ test("normal Stripe confirmation commits credentials before send and survives pr
   assert.equal(final.communications.filter((item) => item.registrationId === "registration-stripe").length, 1);
   assert.equal((await orders.webhook(event, at)).duplicate, true); assert.equal(sent.length, 1);
 });
+
+test("historical failures are retained without counting recovered or inactive entries as due", () => {
+  const registration = { id: "active", entryStatus: "accepted", placeStatus: "confirmed" };
+  const failed = { registrationId: "active", template: "entry_confirmed", delivery: "failed", createdAt: at.toISOString() };
+  const state = {
+    registrations: [registration, { ...registration, id: "inactive", entryStatus: "withdrawn" }],
+    payments: [{ registrationIds: ["active", "inactive"], status: "paid" }],
+    communications: [failed, { ...failed }, { ...failed, registrationId: "inactive" }, { ...failed, template: "management_link" }]
+  };
+  assert.equal(reconcileEmailHealth(state, at).failedCommunicationBacklog, 1);
+  state.communications.push({ ...failed, delivery: "sent" });
+  const result = reconcileEmailHealth(state, at);
+  assert.deepEqual(result.failedReceiptHistory, { total: 4, other: 1 });
+  assert.equal(result.failedCommunicationBacklog, 0);
+  assert.equal(result.oldestFailedCommunicationAgeMinutes, null);
+  assert.equal(result.recovery.required, 0);
+});

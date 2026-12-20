@@ -58,3 +58,11 @@ Act immediately on state validation failure, capacity invariant failure, paid-bu
 ## Inspection locations
 
 Azure Portal → production resource group → Application Insights for requests/exceptions/traces; Log Analytics for KQL and ACS tables; Function App → Monitoring/Metrics for executions; Monitor → Alerts for fired/resolved instances and action-group delivery. Stripe Dashboard is an independent payment/webhook signal and should be checked even when Azure looks healthy.
+
+## Candidate verification before enabling revised rules
+
+The heartbeat uses a two-hour query range and a 75-minute freshness check. Look for a completion substring because structured logging appends aggregate fields. A successful query with no matching rows must produce one alert row. Check the healthy case and an intentionally empty query independently before applying the rule. If ingestion itself fails, check platform execution metrics directly.
+
+The managed API emits a fixed operation area, HTTP status, duration and correlation ID for handled server errors. The platform FunctionErrors metric cannot identify a route. Confirm trace ingestion with a synthetic failure in development before relying on the new marker. Never log paths, tokens, payloads or personal information. Keep platform alerts enabled.
+
+A failed receipt is historical evidence. The scheduler backlog counts current registrations needing a failed initial confirmation recovered, once per registration. Missing confirmations are separate. Review failures of other messages individually and retain their history. Never bulk resend from a raw receipt count.
