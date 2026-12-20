@@ -63,7 +63,7 @@ Photo rebuilds currently need macOS sips. Preserve the source masters, permissio
 
 ## Compatibility and verification
 
-The API declares Node >=20 and <23. The scheduler requires >=22 and <23. Use Node 22 locally for both. The current production workflow selects Node 20, so a green workflow does not establish scheduler runtime compatibility. Review that pin before changing CI. Use PowerShell 7 and check the reported versions before restoring dependencies. A Windows Store python3 alias alone cannot run the scheduler packaging test.
+Use Node 22 for both locked packages and check the workflow pins before changing CI. Use PowerShell 7 and check the reported versions before restoring dependencies. A Windows Store python3 alias alone cannot run the scheduler packaging test.
 
 The initial Windows baseline was 368 passing tests and 60 HTTP checks. Run the HTTP checks against the local source tree, since they include documentation excluded from deployment. Do not run development route preparation on the working tree. Check `git status --short --branch` before and after changes. Work on a branch. A push to main triggers production deployment.
 
