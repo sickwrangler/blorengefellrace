@@ -1,0 +1,85 @@
+name: Build verified scheduler
+on:
+  workflow_dispatch:
+  # Manual fallback until this workflow is on the default branch.
+  push:
+    tags: ['scheduler-build-c9168ba-*']
+
+permissions:
+  contents: read
+
+jobs:
+  package:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    env:
+      SOURCE: c9168ba559e5d4eea4eaec1073eaa4a769b98e08
+      TREE: 0765cba89e30d9c8a35883159af7993180cc41d9
+      PACKAGE: .deployment/production-registration-scheduler
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ env.SOURCE }}
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '22.24.0'
+      - name: Verify source and production allowlist
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$SOURCE"
+          test "$(git rev-parse HEAD^{tree})" = "$TREE"
+          node scripts/stage-registration-production-scheduler.mjs
+          mkdir out
+          (cd "$PACKAGE" && find . -type f | LC_ALL=C sort | xargs sha256sum) > out/source.sha256
+          test "$(wc -l < out/source.sha256)" = 20
+          {
+            echo "source=$SOURCE tree=$TREE workflow=$GITHUB_SHA run=$GITHUB_RUN_ID attempt=$GITHUB_RUN_ATTEMPT"
+            echo "runner=$ImageOS image=$ImageVersion architecture=$(uname -m)"
+            echo "node=$(node -v) npm=$(npm -v) python=$(python3 -V)"
+            sha256sum "$PACKAGE/package-lock.json"
+          } > out/build.txt
+      - name: Install locked runtime dependencies and verify packaged files
+        run: |
+          set -euo pipefail
+          cd "$PACKAGE"
+          npm ci --omit=dev --ignore-scripts --no-audit --no-fund --no-bin-links
+          npm ls --omit=dev --all > "$GITHUB_WORKSPACE/out/dependencies.txt"
+          sha256sum -c "$GITHUB_WORKSPACE/out/source.sha256"
+          python3 - <<'PY'
+          import os, pathlib, zipfile, hashlib
+          root = pathlib.Path('.')
+          out = pathlib.Path(os.environ['GITHUB_WORKSPACE']) / 'out'
+          allowed = {pathlib.Path(line.split('  ',1)[1]) for line in (out/'source.sha256').read_text().splitlines()}
+          files = sorted(root.rglob('*'))
+          assert not any(p.is_symlink() for p in files)
+          files = [p for p in files if p.is_file()]
+          assert {p for p in files if p.parts[0] != 'node_modules'} == allowed
+          assert all(p.name not in {'.env','.npmrc','local.settings.json'} and p.suffix not in {'.pfx','.key'} for p in files)
+          with zipfile.ZipFile(out/'scheduler.zip','w',compression=zipfile.ZIP_DEFLATED) as z:
+              for path in files:
+                  info = zipfile.ZipInfo(path.as_posix(),(2026,1,1,0,0,0))
+                  info.create_system = 3
+                  info.external_attr = (0o100755 if os.access(path,os.X_OK) else 0o100644) << 16
+                  z.writestr(info,path.read_bytes(),compress_type=zipfile.ZIP_DEFLATED)
+          with zipfile.ZipFile(out/'scheduler.zip') as z:
+              assert z.testzip() is None and len(z.namelist()) == len(files)
+              for p in files:
+                  assert z.read(p.as_posix()) == p.read_bytes()
+              z.extractall(os.environ['RUNNER_TEMP']+'/scheduler')
+          with (out/'build.txt').open('a') as f:
+              print('files='+str(len(files)),file=f)
+          PY
+          cd "$RUNNER_TEMP/scheduler"
+          npm ls --omit=dev --all > /dev/null
+          env -i PATH="$PATH" REGISTRATION_ENVIRONMENT=production REGISTRATION_STORAGE_ACCOUNT=fixture REGISTRATION_EVENT_PARTITION=fixture REGISTRATION_TABLE=Fixture REGISTRATION_PUBLIC_BASE_URL=https://example.invalid ACS_EMAIL_ENABLED=false node src/functions/registration-production-scheduler.mjs
+          cd "$GITHUB_WORKSPACE/out"
+          sha256sum scheduler.zip build.txt source.sha256 dependencies.txt | tee SHA256SUMS
+          sha256sum -c SHA256SUMS
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: scheduler-c9168ba-${{ github.run_id }}-${{ github.run_attempt }}
+          path: out/
+          if-no-files-found: error
+          retention-days: 90
+          compression-level: 0
