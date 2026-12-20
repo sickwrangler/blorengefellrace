@@ -39,6 +39,14 @@ const handler = async (request, context) => {
   const requestId = /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/i.test(clientRequestId ?? "")
     ? clientRequestId : context.invocationId;
   function logOutcome(status, result) {
+    if (status >= 500) {
+      // Fixed labels only. Never include raw paths, request bodies, headers or provider errors.
+      const area = pathname === "/api/v3/stripe/webhook" ? "webhook"
+        : pathname.startsWith("/api/v4/orders") ? "orders"
+        : pathname.includes("/organiser/") ? "organiser"
+        : pathname.endsWith("/registration/status") ? "status" : "other";
+      context.error("registration_api_failure", { area, status, requestId, durationMs: Date.now() - started });
+    }
     if (!operation) return;
     context.log("registration_operation_result", {
       operation, status, requestId, durationMs: Date.now() - started,
