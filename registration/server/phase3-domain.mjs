@@ -259,6 +259,12 @@ export function capacitySummary(state) {
   return { capacity: state.event.capacity, confirmed, paymentReserved, offerReserved, reserved, remaining: Math.max(0, state.event.capacity - reserved), waiting: state.waitingList.filter((item) => item.status === "waiting").length };
 }
 
+// Scheduled entry mail has no purpose after the event starts. Keep expiry and settlement running.
+export function beforeRace(state, at) {
+  const start = state.event?.raceStartUtc ?? PHASE3_EVENT.raceStartUtc;
+  return new Date(at).getTime() < Date.parse(start);
+}
+
 export function publicWaitingListAvailable(state, capacity = capacitySummary(state)) {
   if (state.registrationState === "OPEN") return true;
   if (state.environment !== "production" || state.registrationState !== "PRIVATE_LIVE") return false;

@@ -1,5 +1,5 @@
 import crypto from "node:crypto";
-import { acceptedWaitingListRegistration, capacitySummary, expireWaitingListOffers, hasWaivedEntryFee, waitingListPriorityActive } from "./phase3-domain.mjs";
+import { acceptedWaitingListRegistration, beforeRace, capacitySummary, expireWaitingListOffers, hasWaivedEntryFee, waitingListPriorityActive } from "./phase3-domain.mjs";
 
 export const CHECKOUT_RESERVATION_MINUTES = 30;
 export const PAYMENT_CURRENCY = "gbp";
@@ -325,7 +325,7 @@ export function dueWaitingListReminders(state, at = new Date()) {
 }
 
 export async function processScheduledRegistrationWork(state, { email, at = new Date(), actor = { authenticated: true, role: "administrator", actorType: "system" } } = {}) {
-  const reminders = dueWaitingListReminders(state, at);
+  const reminders = beforeRace(state, at) ? dueWaitingListReminders(state, at) : [];
   for (const offer of reminders) {
     const waiting = state.waitingList.find((item) => item.id === offer.waitingListId);
     await email.send({ template: "waiting_list_reminder", intendedRecipientAddress: waiting.email, data: { firstName: waiting.firstName, expiresAt: offer.expiresAt } });
