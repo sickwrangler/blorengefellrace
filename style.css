@@ -268,3 +268,21 @@ hr { height: 1px; margin: var(--space-7) 0; border: 0; background: var(--colour-
   html { scroll-behavior: auto; }
   *, *::before, *::after { scroll-behavior: auto !important; transition-duration: .01ms !important; }
 }
+
+/* Keep the full team and woodland climb visible across the story grid. */
+.story-media img:is([data-photo-id="home-mynydd-du"], [data-photo-id="home-woods"]),
+.managed-image img[data-photo-id="kit-swap-volunteers"] {
+  aspect-ratio: auto;
+  height: auto;
+  max-height: none;
+}
+@media (width < 64rem) {
+  .race-hero__media { order: -1; min-height: 0; }
+  .race-hero__media img { height: auto; aspect-ratio: 16 / 10; }
+}
+
+@media (min-width: 48rem) {
+  [aria-labelledby="community-title"] .story-grid--reverse {
+    grid-template-columns: minmax(0, 1.15fr) minmax(0, .85fr);
+  }
+}

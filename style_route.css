@@ -168,3 +168,21 @@
   .route-step:nth-child(even) .route-step__copy { order: 2; }
   .route-step:nth-child(even) img { order: 1; }
 }
+
+/* Retain both the speaker and the runners in the portrait briefing photograph. */
+.route-step img[data-photo-id="route-start"] {
+  width: min(100%, 26rem);
+  aspect-ratio: auto;
+  height: auto;
+  justify-self: center;
+}
+
+@media (min-width: 48rem) {
+  .route-step:has(img[data-photo-id="route-tunnel"]) {
+    grid-template-columns: minmax(0, 1.45fr) minmax(11rem, .55fr);
+  }
+  .route-step img[data-photo-id="route-tunnel"] {
+    height: auto;
+    aspect-ratio: 4 / 3;
+  }
+}
