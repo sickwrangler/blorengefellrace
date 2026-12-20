@@ -23,3 +23,5 @@ Then open `http://localhost:8000/`. Do not open the HTML files directly with `fi
 - [Deployment](docs/deployment.md)
 - [Local development](docs/local-development.md)
 - [Registration operations handbook](docs/operations/README.md)
+
+See [annual operations](docs/annual-operations.md) for proposed seasonal requirements and [Windows setup](docs/windows-development.md) for a local PowerShell session.
