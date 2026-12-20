@@ -214,6 +214,7 @@ function productionConfiguration() {
 
 function developmentConfiguration() {
   return {
+    platform: { apiRuntime: "node:22" },
     routes: [
       { route: "/registration/dashboard.html", allowedRoles: ["organiser"] },
       { route: "/api/v2/organiser/*", allowedRoles: ["organiser"] },
@@ -229,6 +230,7 @@ function developmentConfiguration() {
 
 function registrationProductionConfiguration() {
   return {
+    platform: { apiRuntime: "node:22" },
     routes: [
       { route: "/registration/dashboard.html", allowedRoles: ["organiser"] },
       { route: "/api/v2/organiser/*", allowedRoles: ["organiser"] },
