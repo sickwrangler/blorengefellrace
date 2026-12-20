@@ -252,9 +252,20 @@ hr { height: 1px; margin: var(--space-7) 0; border: 0; background: var(--colour-
   .footer-iframe { height: 11rem; }
 }
 @media (min-width: 64rem) {
-  .race-hero { grid-template-columns: minmax(32rem,.95fr) minmax(30rem,1.05fr); }
-  .race-hero__copy { padding-right: clamp(2rem,5vw,5rem); }
-  .race-hero__media { min-height: 46rem; }
+  /* Keep the full ridgeline in view above a compact two-column race summary. */
+  .race-hero__media { order: -1; min-height: 0; }
+  .race-hero__media img { height: clamp(22rem, 32vw, 36rem); object-position: 50% 18%; }
+  .race-hero__copy {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    column-gap: clamp(2rem, 5vw, 5rem);
+    padding-block: clamp(2rem, 4vw, 4rem);
+    align-content: start;
+  }
+  .race-hero__copy > :is(.eyebrow, h1, .race-hero__intro) { grid-column: 1; }
+  .race-hero__copy .race-facts { grid-column: 2; grid-row: 1 / 3; margin-top: 0; align-self: start; }
+  .race-hero__copy .notice { grid-column: 2; grid-row: 3; align-self: start; }
+  .race-hero__copy .actions { grid-column: 1 / -1; }
 }
 @media (max-width: 35rem) {
   .race-facts { grid-template-columns: 1fr; }
@@ -267,4 +278,22 @@ hr { height: 1px; margin: var(--space-7) 0; border: 0; background: var(--colour-
 @media (prefers-reduced-motion: reduce) {
   html { scroll-behavior: auto; }
   *, *::before, *::after { scroll-behavior: auto !important; transition-duration: .01ms !important; }
+}
+
+/* Keep the full team and woodland climb visible across the story grid. */
+.story-media img:is([data-photo-id="home-mynydd-du"], [data-photo-id="home-woods"]),
+.managed-image img[data-photo-id="kit-swap-volunteers"] {
+  aspect-ratio: auto;
+  height: auto;
+  max-height: none;
+}
+@media (width < 64rem) {
+  .race-hero__media { order: -1; min-height: 0; }
+  .race-hero__media img { height: auto; aspect-ratio: 16 / 10; }
+}
+
+@media (min-width: 48rem) {
+  [aria-labelledby="community-title"] .story-grid--reverse {
+    grid-template-columns: minmax(0, 1.15fr) minmax(0, .85fr);
+  }
 }
