@@ -201,7 +201,7 @@ test("recovery ACS success followed by finalisation ETag conflict keeps one vali
 test("normal Stripe confirmation commits credentials before send and survives prepare and finalisation conflicts", async () => {
   const state = createDatabase({ environment: "development", registrationState: "test", capacity: 120 });
   state.runners.push({ id: "runner-stripe", firstName: "Stripe", lastName: "Runner", email: "stripe-runner@example.com", dateOfBirth: "1990-01-01", raceCategory: "Female" });
-  state.registrations.push({ id: "registration-stripe", runnerId: "runner-stripe", entryStatus: "accepted", placeStatus: "payment_reserved", declarationStatus: "pending", createdAt: at.toISOString(), updatedAt: at.toISOString() });
+  state.registrations.push({ id: "registration-stripe", orderId: "order-stripe", runnerId: "runner-stripe", entryStatus: "accepted", placeStatus: "payment_reserved", declarationStatus: "pending", createdAt: at.toISOString(), updatedAt: at.toISOString() });
   state.orders.push({ id: "order-stripe", purchaserEmail: "purchaser@example.com", registrationIds: ["registration-stripe"], status: "checkout_pending", totalPence: 600, createdAt: at.toISOString(), updatedAt: at.toISOString() });
   state.payments.push({ id: "payment-stripe", orderId: "order-stripe", registrationIds: ["registration-stripe"], status: "checkout_pending", expectedAmountPence: 600, actualPaidAmountPence: null, currency: "gbp", checkoutSessionId: "cs_conflict", checkoutAttempts: [{ sessionId: "cs_conflict", status: "active" }], refundedRegistrationIds: [] });
   const prepared = etagConflictRepository(state, [1, 4]); const sent = [];

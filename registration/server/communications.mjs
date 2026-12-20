@@ -1,3 +1,4 @@
+import { communicationAllowed } from "./phase3-domain.mjs";
 import crypto from "node:crypto";
 
 const iso = (value = new Date()) => new Date(value).toISOString();
@@ -11,6 +12,7 @@ export async function deliverRegistrationCommunication(state, email, message, { 
   state.communications ??= [];
   const existing = state.communications.find((item) => item.idempotencyKey === idempotencyKey);
   if (existing) return { ok: true, duplicate: true, receipt: existing };
+  if (!communicationAllowed(state, message.template, at)) return { ok: false, code: "AFTER_RACE", sent: 0 };
   const delivered = await email.send({ ...message, deliveryIdempotencyKey: idempotencyKey });
   return recordRegistrationCommunication(state, message, delivered, { idempotencyKey, at });
 }

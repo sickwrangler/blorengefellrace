@@ -23,7 +23,7 @@ export function expectedConfirmationTemplate(state, registration) {
 export function expectedConfirmationRegistrations(state) {
   return (state.registrations ?? []).filter((registration) => {
     const payment = paymentFor(state, registration);
-    return active(registration) && registration.entryStatus === "accepted" && registration.placeStatus === "confirmed" && payment?.status === "paid" && !payment.refundedRegistrationIds?.includes(registration.id);
+    return active(registration) && registration.entryStatus === "accepted" && registration.placeStatus === "confirmed" && payment?.status === "paid" && !payment.entryMailSuppressedAt && !payment.refundedRegistrationIds?.includes(registration.id);
   });
 }
 
